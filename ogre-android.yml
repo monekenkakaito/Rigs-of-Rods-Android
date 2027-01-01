@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Isolated Android build check for this fork. No release, APK or repository writes.
+name: OGRE Android ARM64
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths: ['.github/workflows/ogre-android.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  ogre:
+    if: github.repository == 'monekenkakaito/Rigs-of-Rods-Android'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Read the fork's vector header
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: ror
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /source/main/utils/Vec3.h
+
+      # RoR conanfile.py:10-11,24. This uses the source tag, not a desktop Conan binary.
+      - name: Get OGRE 1.11.6.1
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: AnotherFoxGuy/ogre
+          ref: 0ee9c1761cb90e8864ae9b93d9901affa5522444
+          path: ogre
+          persist-credentials: false
+
+      - name: Check Android NDK r27d and build tools
+        run: |
+          set -eu
+          ndk="$ANDROID_HOME/ndk/27.3.13750724"
+          if [[ ! -f "$ndk/build/cmake/android.toolchain.cmake" ]]; then
+            sdkmanager --install 'ndk;27.3.13750724'
+          fi
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -s ror/source/main/utils/Vec3.h
+          test -s "$ndk/sources/android/cpufeatures/cpu-features.h"
+          test -s "$ndk/sources/android/cpufeatures/cpu-features.c"
+          "$bin/aarch64-linux-android26-clang++" --version
+          cmake --version
+          ninja --version
+          echo "NDK=$ndk" >> "$GITHUB_ENV"
+          echo "LLVM_BIN=$bin" >> "$GITHUB_ENV"
+
+      - name: Configure a static Android build with OpenGL ES
+        run: |
+          set -eu
+          # OgreMain/CMakeLists.txt:64 globs every Android .cpp even with ZIP off.
+          # OgreMain/src/OgreStableHeaders.h:107-109 then omits the ZIP declarations.
+          # Exclude only the ZIP adapter from this temporary checkout.
+          mv ogre/OgreMain/src/Android/OgreAPKZipArchive.cpp "$RUNNER_TEMP/"
+          cmake -S ogre -B build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_NDK="$NDK" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DOGRE_STATIC=ON \
+            -DOGRE_RESOURCEMANAGER_STRICT=0 -DOGRE_PROFILING=ON \
+            -DOGRE_BUILD_DEPENDENCIES=OFF -DOGRE_CONFIG_ENABLE_ZIP=OFF \
+            -DOGRE_BUILD_RENDERSYSTEM_GLES2=ON -DOGRE_BUILD_PLUGIN_CG=OFF \
+            -DOGRE_BUILD_SAMPLES=OFF -DOGRE_INSTALL_SAMPLES=OFF \
+            -DOGRE_BUILD_COMPONENT_JAVA=OFF -DOGRE_BUILD_COMPONENT_BITES=OFF \
+            -DOGRE_BUILD_COMPONENT_OVERLAY=OFF -DOGRE_ENABLE_PRECOMPILED_HEADERS=OFF
+
+      - name: Build OgreMain, OgreGLSupport and RenderSystem_GLES2
+        run: |
+          cmake --build build --parallel 3 --target OgreMain OgreGLSupport RenderSystem_GLES2
+
+      - name: Check the RoR Vec3 header against OGRE
+        run: |
+          "$LLVM_BIN/aarch64-linux-android26-clang++" -std=c++11 -fsyntax-only \
+            -Ibuild/include -Iogre/OgreMain/include -Iror/source/main/utils \
+            -x c++ - <<'CPP'
+          #include "Vec3.h"
+          Ogre::Vector3 checkVector(const Ogre::Vector3& v) {
+              return RoR::Vec3(v);
+          }
+          CPP
+
+      - name: Link all three archives and verify the ARM64 ELF
+        run: |
+          set -eu
+          # OgreMain/src/OgrePlatformInformation.cpp:503-533 calls the NDK CPU helpers.
+          "$LLVM_BIN/aarch64-linux-android26-clang" -fPIC -O2 -c \
+            "$NDK/sources/android/cpufeatures/cpu-features.c" -o build/cpu-features.o
+          libs=(build/lib/lib{OgreMain,OgreGLSupport,RenderSystem_GLES2}Static.a)
+          "$LLVM_BIN/aarch64-linux-android26-clang++" -shared -Wl,--no-undefined \
+            -Wl,-z,max-page-size=16384 -Wl,--whole-archive "${libs[@]}" \
+            -Wl,--no-whole-archive build/cpu-features.o \
+            -landroid -llog -lEGL -lGLESv2 -ldl -lz -latomic -lm -o build/libOgreCheck.so
+          mkdir result
+          "$LLVM_BIN/llvm-readelf" -h build/libOgreCheck.so | tee result/elf.txt
+          grep -Eq 'Machine: +AArch64' result/elf.txt
+          grep -Eq 'Class: +ELF64' result/elf.txt
+          cp "${libs[@]}" ogre/LICENSE result/
+          cp -r build/include result/
+          git -C ogre rev-parse HEAD > result/ogre-commit.txt
+          echo "OGRE 1.11.6.1 / GLES2 / arm64-v8a / API 26 / ZIP off" >> "$GITHUB_STEP_SUMMARY"
+          echo "Compiled and linked. No device or rendering test." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save static libraries and generated headers for seven days
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: OGRE-1.11.6.1-arm64-v8a
+          path: result/
+          if-no-files-found: error
+          retention-days: 7
