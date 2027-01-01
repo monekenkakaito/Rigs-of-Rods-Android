@@ -3571,7 +3571,9 @@ jobs:
           Mass distribution and progressive suspension include code from Actor.cpp. Compare only under the same test conditions.
           END
           cp pkg/assets/SOURCE.txt output/SOURCE.txt
-          javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$SDK_JAR" -d java-classes app/Main.java app/RoRMenu.java
+          # Use the Build Tools lambda signatures for javac only. D8 desugars the bytecode.
+          test -s "$BT/core-lambda-stubs.jar"
+          javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$BT/core-lambda-stubs.jar:$SDK_JAR" -d java-classes app/Main.java app/RoRMenu.java
           "$BT/d8" --min-api 26 --lib "$SDK_JAR" --output pkg java-classes/dev/ror/stage15/*.class
           "$BT/aapt2" compile --dir res -o resources.zip
           "$BT/aapt2" link -I "$SDK_JAR" --manifest app/AndroidManifest.xml -o raw.apk resources.zip
