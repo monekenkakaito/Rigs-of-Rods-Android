@@ -1,0 +1,45 @@
+name: RoR Android ARM64
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/android.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Download RoR source
+        uses: actions/checkout@v4
+
+      - name: Check Android NDK
+        run: |
+          echo "$ANDROID_NDK"
+          ls "$ANDROID_NDK"
+
+      - name: Compile RoR C++ for ARM64
+        run: |
+          BIN="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+
+          mkdir -p build-android
+
+          "$BIN/aarch64-linux-android26-clang++" \
+            -std=c++17 \
+            -O2 \
+            -fPIC \
+            -c source/main/utils/bbcode/BBDocument.cpp \
+            -o build-android/BBDocument.o
+
+          "$BIN/llvm-readelf" -h build-android/BBDocument.o \
+            | grep AArch64
+
+      - name: Upload ARM64 build
+        uses: actions/upload-artifact@v4
+        with:
+          name: RoR-Android-ARM64-Test
+          path: build-android/
