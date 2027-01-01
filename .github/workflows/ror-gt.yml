@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Native OGRE + RoR physics subset. Built-in GT 73 Hardtop, DAF and Agora, no import required.
-# Upload ror-gt.yml and gt73.glb to .github/workflows/ on master.
+# Put gt73.glb at the root and ror-gt.yml in .github/workflows/ on master.
 # Output: Actions > RoR Native Stage 11 GT 73 APK > Artifacts > RoR-Stage11-GT-APK.
 # No releases, uploads to other repositories, pull requests or push permissions.
 # Source assembled with OpenAI Codex. For human review in the fork only.
@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
   push:
     branches: [master]
-    paths: ['.github/workflows/ror-gt.yml', '.github/workflows/gt73.glb']
+    paths: ['.github/workflows/ror-gt.yml', 'gt73.glb']
 
 permissions:
   contents: read
@@ -31,7 +31,7 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
-            /.github/workflows/gt73.glb
+            /gt73.glb
             /source/main/Application.h
             /source/main/ForwardDeclarations.h
             /source/main/gameplay/Engine.h
@@ -1125,7 +1125,7 @@ jobs:
           from zipfile import ZipFile, ZIP_DEFLATED
           from struct import pack, unpack_from
 
-          source=Path('ror/.github/workflows/gt73.glb')
+          source=Path('ror/gt73.glb')
           raw=source.read_bytes()
           assert hashlib.sha256(raw).hexdigest()=='b56360cef60a1f521b5edf7916d4c255fa2ac0ed41691da2c8d33135e889e0e7', 'Check that gt73.glb and ror-gt.yml are the matching files.'
           magic,version,size,length,label=unpack_from('<4sIII4s',raw)
@@ -7636,7 +7636,7 @@ jobs:
           cp "$NDK/NOTICE.toolchain" pkg/assets/notices/NDK-toolchain.txt
           echo "RoR Android native port tests. Unofficial. Source and build instructions:" > pkg/assets/SOURCE.txt
           echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/.github/workflows/ror-gt.yml" >> pkg/assets/SOURCE.txt
-          echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/.github/workflows/gt73.glb" >> pkg/assets/SOURCE.txt
+          echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/gt73.glb" >> pkg/assets/SOURCE.txt
           echo "OGRE 1.11.6.1, commit $(git -C ogre rev-parse HEAD), with Android EGL fallback, DDS enabled. Archive unpacked by Android." >> pkg/assets/SOURCE.txt
           cat >> pkg/assets/SOURCE.txt <<'END'
           The Android physics adapter, collision course and steering controls differ from the full PC simulator.
