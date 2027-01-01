@@ -205,11 +205,17 @@ jobs:
                   auto(true);
                   TextView reset=label("Сброс",13,Gravity.BOTTOM|Gravity.END,34,14,true);
                   reset.setMinWidth(dp(90));
-                  spin.setOnClickListener(v -> auto(!spinning));
-                  reset.setOnClickListener(v -> {
-                      yaw=.85f; pitch=.245f; distance=7.05f; auto(true);
+                  spin.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { auto(!spinning); }
                   });
-                  view.setOnTouchListener((v,e) -> touch(v,e));
+                  reset.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          yaw=.85f; pitch=.245f; distance=7.05f; auto(true);
+                      }
+                  });
+                  view.setOnTouchListener(new View.OnTouchListener() {
+                      @Override public boolean onTouch(View v,MotionEvent e) { return touch(v,e); }
+                  });
                   setContentView(stage);
                   try {
                       System.loadLibrary("rorstage3");
