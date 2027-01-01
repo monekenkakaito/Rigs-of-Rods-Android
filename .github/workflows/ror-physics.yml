@@ -1,0 +1,2325 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Unofficial DAF Semi beam dynamics test on both flat Simple2 terrains.
+# Upload this one file to .github/workflows/ror-physics.yml on master.
+# Output: Actions > DAF Physics Stage 6 APK > Artifacts > RoR-Stage6-APK.
+# No releases, uploads to other repositories, pull requests or push permissions.
+# Source assembled with OpenAI Codex. For human review in the fork only.
+name: DAF Physics Stage 6 APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths: ['.github/workflows/ror-physics.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    if: github.repository == 'monekenkakaito/Rigs-of-Rods-Android'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Read the document loader and stock resources from this fork
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: ror
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /source/main/utils/Vec3.h
+            /source/main/utils/BitFlags.h
+            /source/main/utils/GenericFileFormat.h
+            /source/main/utils/GenericFileFormat.cpp
+            /resources/materials/ror.material
+            /resources/meshes/dashboard.mesh
+            /resources/meshes/dirwheel.mesh
+            /resources/meshes/seat.mesh
+            /resources/meshes/leftmirror.mesh
+            /resources/meshes/rightmirror.mesh
+            /resources/textures/dashboard.dds
+            /resources/textures/dirwheel.dds
+            /resources/textures/seat.dds
+            /resources/textures/ttwinwheelface.dds
+            /resources/textures/wheelband1.dds
+            /resources/textures/wheelband2.dds
+            /resources/textures/mirror.dds
+            /resources/textures/mirrorlayer.dds
+            /source/main/utils/ConfigFile.cpp
+            /source/main/utils/ConfigFile.h
+            /source/main/resources/terrn2_fileformat/Terrn2FileFormat.cpp
+            /source/main/resources/terrn2_fileformat/Terrn2FileFormat.h
+            /source/main/resources/otc_fileformat/OTCFileFormat.cpp
+            /source/main/resources/otc_fileformat/OTCFileFormat.h
+            /source/main/utils/Str.h
+            /source/main/physics/SimConstants.h
+            /source/main/physics/ActorForcesEuler.cpp
+            /source/main/physics/ApproxMath.h
+            /source/main/physics/collision/Collisions.cpp
+            /resources/skeleton/config/ground_models.cfg
+            /resources/textures/cloudy_noon_bk.dds
+            /resources/textures/cloudy_noon_dn.dds
+            /resources/textures/cloudy_noon_fr.dds
+            /resources/textures/cloudy_noon_lf.dds
+            /resources/textures/cloudy_noon_rt.dds
+            /resources/textures/cloudy_noon_up.dds
+            /COPYING
+
+      - name: Read Simple2 and DAF Semi at the content submodule revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: RigsOfRods/content
+          ref: 34fefdd126784bf87b068fc283f812525d159dd7
+          path: content
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /simple2-terrain/simple2-asphalt_diffusespecular.dds
+            /simple2-terrain/simple2-asphalt_normalheight.dds
+            /simple2-terrain/simple2-gravel_diffusespecular.dds
+            /simple2-terrain/simple2-gravel_normalheight.dds
+            /simple2-terrain/simple2-page-0-0.otc
+            /simple2-terrain/simple2.otc
+            /simple2-terrain/simple2.terrn2
+            /simple2-terrain/simple2.tobj
+            /simple2-terrain/simple2_a-page-0-0.otc
+            /simple2-terrain/simple2_a.otc
+            /simple2-terrain/simple2_a.terrn2
+            /LICENSE
+            /dafsemi/b6b0UID-semi.truck
+            /dafsemi/b6b0UID-semi.material
+            /dafsemi/b6b0UID-semi.dds
+            /dafsemi/b6b0UID-ampliroll_emissive.dds
+
+      - name: Check out OGRE 1.11.6.1
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: AnotherFoxGuy/ogre
+          ref: 0ee9c1761cb90e8864ae9b93d9901affa5522444
+          path: ogre
+          persist-credentials: false
+
+      - name: Check NDK r27d and Android SDK 35
+        run: |
+          set -eu
+          ndk="$ANDROID_HOME/ndk/27.3.13750724"
+          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          if [[ ! -s "$ndk/build/cmake/android.toolchain.cmake" ]]; then
+              sdkmanager --install 'ndk;27.3.13750724'
+          fi
+          if [[ ! -s "$sdk" || ! -x "$bt/d8" ]]; then
+              sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0'
+          fi
+          echo "NDK=$ndk" >> "$GITHUB_ENV"
+          echo "LLVM_BIN=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_ENV"
+          echo "BT=$bt" >> "$GITHUB_ENV"
+          echo "SDK_JAR=$sdk" >> "$GITHUB_ENV"
+          test -s ror/source/main/utils/Vec3.h
+          test -s ror/COPYING
+          test -s "$ndk/sources/android/cpufeatures/cpu-features.c"
+          cmake --version
+          ninja --version
+          javac -version
+
+      - name: Check terrain configs and assets and pack the scene
+        run: |
+          set -eu
+          # Use precisely the content revision already linked by this fork.
+          test "$(git -C ror rev-parse HEAD:content)" = "$(git -C content rev-parse HEAD)"
+          mkdir -p pkg/assets/notices
+          cp content/LICENSE pkg/assets/notices/Content-GPLv3.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile, ZIP_DEFLATED
+          import struct, configparser
+          base = Path('content/dafsemi')
+          res = Path('ror/resources')
+          files = [base / f'b6b0UID-{key}' for key in
+                   ('semi.truck','semi.material','semi.dds','ampliroll_emissive.dds')]
+          files += [res / 'meshes' / (shape + '.mesh') for shape in
+                    ('leftmirror','rightmirror','dashboard','dirwheel','seat')]
+          files += [res / 'textures' / (tex + '.dds') for tex in
+                    ('mirror','mirrorlayer','dashboard','dirwheel','seat',
+                     'ttwinwheelface','wheelband1','wheelband2')]
+          terrain = Path('content/simple2-terrain')
+          sky = [res/'textures'/('cloudy_noon_'+face+'.dds') for face in ('fr','bk','lf','rt','up','dn')]
+          files += sky
+          files += [terrain/'simple2.tobj']
+          surfaces = set()
+          for label,layer in [('simple2','gravel'),('simple2_a','asphalt')]:
+              source = terrain/(label+'.terrn2')
+              cfg = configparser.ConfigParser(interpolation=None,comment_prefixes=('#',';','//'))
+              cfg.read_string(source.read_text(encoding='utf-8'))
+              g = cfg['General']
+              assert g['GeometryConfig'] == label+'.otc' and g['Water']=='0'
+              assert g['SandStormCubeMap']=='tracks/skyboxcol' and 'simple2.tobj' in cfg['Objects']
+              assert g['StartPosition'].split()==['512','0','512']
+              config = terrain/g['GeometryConfig']
+              cfg.read_string('[OTC]\n'+config.read_text(encoding='utf-8'))
+              master = cfg['OTC']
+              assert master['Flat']=='1' and master['WorldSizeX']==master['WorldSizeZ']=='1024'
+              page = terrain/master['PageFileFormat']
+              assert page.name == label+'-page-0-0.otc'
+              page_text = page.read_text(encoding='utf-8')
+              files += [source,config,page]
+              for kind in ('diffusespecular','normalheight'):
+                  tex = 'simple2-'+layer+'_'+kind+'.dds'
+                  assert tex in page_text
+                  files.append(terrain/tex)
+                  surfaces.add(tex)
+          assert (terrain/'simple2.tobj').read_text(encoding='utf-8').strip()=='grid 512, 0.1, 512'
+          # Isolate only the complete fixed-function blocks used here. Compiling
+          # managed_mats imports would also require the desktop shader library.
+          lines = (res/'materials'/'ror.material').read_text(encoding='utf-8-sig').splitlines()
+          materials = []
+          for a,b,name in ((3,17,'dashboard'),(63,85,'mirror'),(87,101,'dirwheel'),
+                           (231,244,'tracks/wheelband1'),(246,259,'tracks/wheelband2'),
+                           (261,274,'seat'),(526,539,'tracks/ttwinwheelface'),(787,799,'renderdash'),
+                           (694,712,'tracks/skyboxcol')):
+              piece = lines[a-1:b]
+              assert piece[0].strip() == 'material ' + name and piece[-1].strip() == '}', name
+              materials.extend(piece)
+          truck = files[0].read_text().splitlines()
+          assert truck[0] == 'Daf Semi truck' and truck.count('submesh') == 19
+          assert truck.count('texcoords') == truck.count('cab') == 19
+          assert truck.count('backmesh') == 6 and truck[-1].strip() == 'end'
+          maps = set()
+          package = Path('pkg/assets/simple2.zip')
+          with ZipFile(package,'w',ZIP_DEFLATED) as z:
+              for p in files:
+                  data = p.read_bytes()
+                  if p.suffix == '.dds':
+                      assert data[:4] == b'DDS ' and data[84:88] in (b'DXT1',b'DXT3',b'DXT5'), p
+                      h,w,_,_,mips = struct.unpack_from('<5I',data,12)
+                      block = 8 if data[84:88] == b'DXT1' else 16
+                      assert 0 < max(w,h) <= 2048 and 0 < mips <= 12
+                      size = 128
+                      for i in range(mips):
+                          size += ((w+3)//4)*((h+3)//4)*block
+                          w,h = max(1,w//2),max(1,h//2)
+                      assert size == len(data), p
+                      maps.add(p.name)
+                  if p.suffix == '.material':
+                      # Lines 1-25 are the paint. The remaining help screen is unused.
+                      paint = data.splitlines()[:25]
+                      assert paint[0] == b'material b6b0UID-tracks/semi' and paint[-1] == b'}'
+                      data = b'\n'.join(paint) + b'\n'
+                  if p.suffix == '.mesh':
+                      assert data.startswith(b'\x00\x10[MeshSerializer_v1.100]'), p
+                  z.writestr(p.name,data)
+              z.writestr('interior.material','\n'.join(materials)+'\n')
+          with ZipFile(package) as z:
+              assert z.testzip() is None and len(z.namelist()) == len(set(z.namelist())) == 35
+              assert len(maps) == 20
+              scripts = z.read('interior.material') + z.read('b6b0UID-semi.material')
+              refs = {line.split()[1] for line in scripts.decode().splitlines()
+                      if line.strip().startswith('texture ')}
+              assert b'cubic_texture cloudy_noon.dds separateUV' in scripts
+              refs.update(surfaces)
+              refs.update(p.name for p in sky)
+              assert maps == refs, maps ^ refs
+              assert sum(i.file_size for i in z.infolist()) < 12*1024*1024
+          print('Checked both Simple2 dry terrains, grid, 20 DDS textures and DAF Semi.')
+          PY
+
+      - name: Build OGRE for arm64-v8a with DDS support
+        run: |
+          set -eu
+          # v1.11.6.1 includes Android/*.cpp unconditionally. ZIP is disabled for this test.
+          mv ogre/OgreMain/src/Android/OgreAPKZipArchive.cpp "$RUNNER_TEMP/"
+          # GLES extensions can be exposed by EGL only. Keep dlsym first for core functions.
+          # Apply to the temporary copy only. Stop if the pinned loader changes.
+          python3 - <<'PY'
+          from pathlib import Path
+          src = Path('ogre/RenderSystems/GLES2/src/glesw.c')
+          data = src.read_bytes()
+          needle = b'return dlsym(libgl, proc);'
+          assert data.count(needle) == 1
+          data = data.replace(b'#include <dlfcn.h>', b'#include <dlfcn.h>\n#include <EGL/egl.h>')
+          src.write_bytes(data.replace(needle, b'''GLESWglProc fp = (GLESWglProc)dlsym(libgl, proc);
+              return fp ? fp : (GLESWglProc)eglGetProcAddress(proc);'''))
+          PY
+          cmake -S ogre -B build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_NDK="$NDK" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DOGRE_STATIC=ON \
+            -DOGRE_RESOURCEMANAGER_STRICT=0 -DOGRE_PROFILING=ON \
+            -DOGRE_BUILD_DEPENDENCIES=OFF -DOGRE_CONFIG_ENABLE_ZIP=OFF -DOGRE_CONFIG_ENABLE_DDS=ON \
+            -DOGRE_BUILD_RENDERSYSTEM_GLES2=ON -DOGRE_BUILD_PLUGIN_CG=OFF \
+            -DOGRE_BUILD_SAMPLES=OFF -DOGRE_INSTALL_SAMPLES=OFF \
+            -DOGRE_BUILD_COMPONENT_JAVA=OFF -DOGRE_BUILD_COMPONENT_BITES=OFF \
+            -DOGRE_BUILD_COMPONENT_OVERLAY=OFF -DOGRE_ENABLE_PRECOMPILED_HEADERS=OFF
+          cmake --build build --parallel 3 --target OgreMain OgreGLSupport RenderSystem_GLES2
+
+      - name: Prepare the Android activity and native vehicle viewer
+        run: |
+          mkdir -p app
+          cat > app/AndroidManifest.xml <<'ROR_STAGE6_FILE_0'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="dev.ror.stage6" android:versionCode="6" android:versionName="0.6">
+              <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+              <uses-feature android:glEsVersion="0x00020000" android:required="true"/>
+              <application android:allowBackup="false" android:label="RoR · Physics 06"
+                  android:icon="@drawable/icon" android:extractNativeLibs="false"
+                  android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+                  <activity android:name=".Main" android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode"
+                      android:screenOrientation="sensorLandscape">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          ROR_STAGE6_FILE_0
+          cat > app/icon.xml <<'ROR_STAGE6_FILE_1'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+           android:width="96dp" android:height="96dp" android:viewportWidth="96" android:viewportHeight="96">
+           <path android:fillColor="#101A24" android:pathData="M0,0H96V96H0Z"/>
+           <path android:fillColor="#FF6825" android:pathData="M16,49L35,24H62L80,49L74,70H64L62,62H34L32,70H22Z"/>
+           <path android:fillColor="#101A24" android:pathData="M28,45L39,30H58L68,45ZM36,52H60L56,58H40Z"/>
+           <path android:fillColor="#E0FFFF" android:pathData="M23,50L33,51V55L24,54ZM73,50L63,51V55L72,54Z"/>
+          </vector>
+          ROR_STAGE6_FILE_1
+          cat > app/Main.java <<'ROR_STAGE6_FILE_2'
+          /*
+              This source file is part of the unofficial Rigs of Rods Android viewer
+              Copyright 2027 Rigs-of-Rods-Android contributors
+
+              For more information, see http://www.rigsofrods.org/
+
+              Rigs of Rods is free software: you can redistribute it and/or modify
+              it under the terms of the GNU General Public License version 3, as
+              published by the Free Software Foundation.
+
+              Rigs of Rods is distributed in the hope that it will be useful,
+              but WITHOUT ANY WARRANTY; without even the implied warranty of
+              MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+              GNU General Public License for more details.
+
+              You should have received a copy of the GNU General Public License
+              along with Rigs of Rods. If not, see <http://www.gnu.org/licenses/>.
+          */
+          package dev.ror.stage6;
+
+          import android.app.Activity;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.graphics.drawable.RippleDrawable;
+          import android.content.res.ColorStateList;
+          import android.os.Bundle;
+          import android.view.*;
+          import android.widget.*;
+          import java.util.Locale;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.IOException;
+          import java.util.zip.ZipEntry;
+          import java.util.zip.ZipInputStream;
+
+          public final class Main extends Activity implements SurfaceHolder.Callback, Choreographer.FrameCallback {
+              private static native long create();
+              private static native String attach(long app, Surface surface, String directory);
+              private static native int frame(long app,float yaw,float pitch,float distance,boolean inside,
+                  boolean gravel,boolean grid,float panX,float panZ,float dtSeconds,int reset,
+                  boolean paused,boolean slow,boolean skeleton,float[] meters);
+              private static native void detach(long app);
+              private static native void destroy(long app);
+
+              private long app,last,sample,lastReadout;
+              private int frames,steps,pendingReset;
+              // Physics steps, shock compression (%), minimum tyre clearance (m), broken beams, peak compression (%).
+              private final float[] meters=new float[5];
+              private static final int GROUND=1,DROP=2,TIP=3;
+              private float yaw=.95f,pitch=.155f,distance=10.8f;
+              private float startX,startY,span;
+              private boolean spinning=true,active,ready,queued,failed;
+              private boolean inside,gravel,grid,paused,slow,skeleton;
+              private float panX,panZ,midX,midY;
+              private TextView asphaltButton,gravelButton,gridButton,skeletonButton,pauseButton,slowButton;
+              private LinearLayout surfaces,tests,camera,telemetry;
+              private float headYaw=3.14159265f,headPitch=.24f;
+              private String directory;
+              private TextView cabin;
+              private FrameLayout stage;
+              private TextView fps,info,spin,hint,damage;
+              private String gpu="ARM64";
+              private int dp(int d){return Math.round(d*getResources().getDisplayMetrics().density);}
+
+              private GradientDrawable panel(){
+                  GradientDrawable bg=new GradientDrawable();
+                  bg.setColor(0xe4111b26);
+                  bg.setCornerRadius(dp(15));
+                  bg.setStroke(dp(1),0x47d2e8ff);
+                  return bg;
+              }
+              private LinearLayout bar(int gravity){
+                  LinearLayout row=new LinearLayout(this);
+                  row.setOrientation(LinearLayout.HORIZONTAL);
+                  row.setBackground(panel());
+                  row.setPadding(dp(3),dp(3),dp(3),dp(3));
+                  FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(dp(200),-2,gravity);
+                  lp.setMargins(dp(12),dp(10),dp(12),dp(10));
+                  stage.addView(row,lp);
+                  return row;
+              }
+              private void fit(View panel,int width){
+                  ViewGroup.LayoutParams lp=panel.getLayoutParams();
+                  if(lp.width!=width){ lp.width=width; panel.setLayoutParams(lp); }
+              }
+              private void fitRows(){
+                  // Keep the centre clear on wide displays. Shrink both groups on split screens.
+                  int width=stage.getWidth()-stage.getPaddingLeft()-stage.getPaddingRight()-dp(32);
+                  if(width<=0) return;
+                  int room=Math.min(width,dp(578));
+                  int left=Math.round(room*.55f);
+                  fit(surfaces,left);
+                  fit(telemetry,room-left);
+                  fit(tests,left);
+                  fit(camera,room-left);
+              }
+              private TextView compact(String title,int size){
+                  TextView t=new TextView(this);
+                  t.setGravity(Gravity.CENTER);
+                  t.setText(title);
+                  t.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+                  t.setTextColor(Color.WHITE);
+                  t.setIncludeFontPadding(false);
+                  t.setMaxLines(1);
+                  t.setAutoSizeTextTypeUniformWithConfiguration(8,size,1,android.util.TypedValue.COMPLEX_UNIT_DIP);
+                  return t;
+              }
+              private TextView control(LinearLayout row,String title,int weight){
+                  TextView t=compact(title,13);
+                  t.setPadding(dp(3),0,dp(3),0);
+                  row.addView(t,new LinearLayout.LayoutParams(0,dp(44),weight));
+                  selected(t,false);
+                  return t;
+              }
+              private TextView readout(String title,int colour,int size){
+                  TextView t=compact(title,size);
+                  t.setTextColor(colour);
+                  telemetry.addView(t,new LinearLayout.LayoutParams(-1,dp(21)));
+                  return t;
+              }
+              private void selected(TextView t,boolean on) {
+                  GradientDrawable bg=new GradientDrawable();
+                  bg.setCornerRadius(dp(12));
+                  bg.setColor(on?0xffffa45e:Color.TRANSPARENT);
+                  t.setTextColor(on?0xff131b25:Color.WHITE);
+                  t.setBackground(new RippleDrawable(ColorStateList.valueOf(0x44ffffff),bg,null));
+                  t.setSelected(on);
+              }
+              private void surfaceStyle() {
+                  selected(asphaltButton,!gravel);
+                  selected(gravelButton,gravel);
+                  selected(gridButton,grid);
+              }
+              private void pausePhysics(boolean value){
+                  paused=value;
+                  selected(pauseButton,value);
+                  pauseButton.setText(value?"Пуск":"Пауза");
+              }
+              private void resetTruck(int mode){
+                  pendingReset=mode;
+                  panX=panZ=span=0;
+                  if(mode==GROUND){
+                      headYaw=3.14159265f; headPitch=.24f;
+                      yaw=.95f; pitch=.155f; distance=10.8f;
+                      auto(!inside);
+                  }else{
+                      // Pull back enough to see the tyres and roof throughout a drop.
+                      distance=mode==TIP?16.5f:14.5f;
+                      auto(false);
+                      pausePhysics(false);
+                  }
+              }
+              private void immersive() {
+                  getWindow().getDecorView().setSystemUiVisibility(
+                      View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_FULLSCREEN|
+                      View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LAYOUT_STABLE|
+                      View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+              }
+              @Override public void onWindowFocusChanged(boolean focus){
+                  super.onWindowFocusChanged(focus); if(focus) immersive();
+              }
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  immersive();
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  FrameLayout root=new FrameLayout(this);
+                  root.setBackgroundColor(0xff0c121a);
+                  final SurfaceView view=new SurfaceView(this);
+                  root.addView(view,new FrameLayout.LayoutParams(-1,-1));
+                  stage=new FrameLayout(this);
+                  root.addView(stage,new FrameLayout.LayoutParams(-1,-1));
+                  surfaces=bar(Gravity.TOP|Gravity.START);
+                  asphaltButton=control(surfaces,"Асфальт",88);
+                  gravelButton=control(surfaces,"Гравий",76);
+                  gridButton=control(surfaces,"Сетка",65);
+                  skeletonButton=control(surfaces,"Каркас",77);
+                  asphaltButton.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { gravel=false; surfaceStyle(); }
+                  });
+                  gravelButton.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { gravel=true; surfaceStyle(); }
+                  });
+                  gridButton.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { grid=!grid; surfaceStyle(); }
+                  });
+                  skeletonButton.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { skeleton=!skeleton; selected(skeletonButton,skeleton); }
+                  });
+                  surfaceStyle();
+                  telemetry=bar(Gravity.TOP|Gravity.END);
+                  telemetry.setOrientation(LinearLayout.VERTICAL);
+                  telemetry.setPadding(dp(8),dp(4),dp(8),dp(4));
+                  fps=readout("DAF SEMI    /    06",0xffffffff,14);
+                  info=readout("Проверка подвески…",0xffa7e4ff,12);
+                  info.setTooltipText("Текущее сжатие подвески, пик с последнего сброса и просвет под шинами");
+                  damage=readout("",0xffffa45e,12);
+                  damage.setVisibility(View.GONE);
+                  hint=new TextView(this);
+                  hint.setText("Загрузка полигона…");
+                  hint.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP,13);
+                  hint.setTextColor(Color.WHITE);
+                  hint.setGravity(Gravity.CENTER);
+                  hint.setBackground(panel());
+                  hint.setPadding(dp(16),dp(12),dp(16),dp(12));
+                  FrameLayout.LayoutParams middle=new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER);
+                  middle.setMargins(dp(24),dp(66),dp(24),dp(66));
+                  stage.addView(hint,middle);
+                  tests=bar(Gravity.BOTTOM|Gravity.START);
+                  TextView drop=control(tests,"Сброс 1 м",100);
+                  TextView tip=control(tests,"На бок",76);
+                  slowButton=control(tests,"¼×",56);
+                  pauseButton=control(tests,"Пауза",78);
+                  drop.setTextColor(0xffffb578);
+                  tip.setTextColor(0xffffb578);
+                  slowButton.setContentDescription("Замедление в четыре раза");
+                  drop.setOnClickListener(new View.OnClickListener(){
+                      @Override public void onClick(View v){ resetTruck(DROP); }
+                  });
+                  tip.setOnClickListener(new View.OnClickListener(){
+                      @Override public void onClick(View v){ resetTruck(TIP); }
+                  });
+                  slowButton.setOnClickListener(new View.OnClickListener(){
+                      @Override public void onClick(View v){ slow=!slow; selected(slowButton,slow); }
+                  });
+                  pauseButton.setOnClickListener(new View.OnClickListener(){
+                      @Override public void onClick(View v){ pausePhysics(!paused); }
+                  });
+                  camera=bar(Gravity.BOTTOM|Gravity.END);
+                  cabin=control(camera,"В кабину",93);
+                  spin=control(camera,"Облёт",75);
+                  TextView reset=control(camera,"На старт",86);
+                  cabin.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { switchView(!inside); }
+                  });
+                  auto(true);
+                  spin.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { auto(!spinning); }
+                  });
+                  reset.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { resetTruck(GROUND); }
+                  });
+                  view.setOnTouchListener(new View.OnTouchListener() {
+                      @Override public boolean onTouch(View v,MotionEvent e) { return touch(v,e); }
+                  });
+                  stage.addOnLayoutChangeListener(new View.OnLayoutChangeListener(){
+                      @Override public void onLayoutChange(View v,int l,int t,int r,int b,int ol,int ot,int or,int ob){
+                          fitRows();
+                      }
+                  });
+                  if(android.os.Build.VERSION.SDK_INT>=28){
+                      stage.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener(){
+                          @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                              DisplayCutout c=insets.getDisplayCutout();
+                              if(c==null) v.setPadding(0,0,0,0);
+                              else v.setPadding(c.getSafeInsetLeft(),c.getSafeInsetTop(),
+                                                c.getSafeInsetRight(),c.getSafeInsetBottom());
+                              fitRows();
+                              return insets;
+                          }
+                      });
+                  }
+                  setContentView(root);
+                  try {
+                      System.loadLibrary("rorstage6");
+                      directory=installScene();
+                      app=create();
+                      view.getHolder().addCallback(this);
+                  } catch(IOException | RuntimeException | LinkageError e){ fail(e); }
+              }
+
+              // This is the build-verified, flat package bundled with the APK.
+              // No storage permissions and no file paths supplied by other applications.
+              private String installScene() throws IOException {
+                  File dir=getDir("simple2",MODE_PRIVATE);
+                  byte[] buffer=new byte[32768];
+                  int total=0,files=0;
+                  try (ZipInputStream zip=new ZipInputStream(getAssets().open("simple2.zip"))) {
+                      ZipEntry entry;
+                      while ((entry=zip.getNextEntry())!=null) {
+                          String name=entry.getName();
+                          if (entry.isDirectory() || !name.matches("[A-Za-z0-9_-]+[.](mesh|dds|truck|material|terrn2|otc|tobj)")
+                                  || ++files>35) throw new IOException("Unexpected asset "+name);
+                          try (FileOutputStream out=new FileOutputStream(new File(dir,name))) {
+                              int n;
+                              while ((n=zip.read(buffer))!=-1) {
+                                  total+=n;
+                                  if (total>12*1024*1024) throw new IOException("Oversized asset");
+                                  out.write(buffer,0,n);
+                              }
+                          }
+                          zip.closeEntry();
+                      }
+                  }
+                  if (files!=35) throw new IOException("Incomplete scene package");
+                  return dir.getAbsolutePath();
+              }
+
+              private void switchView(boolean in) {
+                  inside=in;
+                  auto(false);
+                  spin.setVisibility(in?View.GONE:View.VISIBLE);
+                  selected(cabin,in);
+                  cabin.setText(in?"Снаружи":"В кабину");
+                  headYaw=3.14159265f;headPitch=.24f;
+                  span=0;
+              }
+              private void auto(boolean on) {
+                  spinning=on;
+                  selected(spin,on);
+              }
+              private static float clamp(float x,float min,float max){return Math.max(min,Math.min(x,max));}
+              private boolean touch(View v,MotionEvent e){
+                  int action=e.getActionMasked();
+                  float x=e.getX(), y=e.getY();
+                  if(action==MotionEvent.ACTION_DOWN && spinning) auto(false);
+                  if(action==MotionEvent.ACTION_UP || action==MotionEvent.ACTION_CANCEL){
+                      span=0;return true;
+                  }
+                  if(action==MotionEvent.ACTION_POINTER_UP){
+                      int index=e.getActionIndex()==0?1:0;
+                      startX=e.getX(index);startY=e.getY(index);span=0;
+                      return true;
+                  }
+                  if(inside){
+                      if(action==MotionEvent.ACTION_MOVE){
+                          headYaw=clamp(headYaw-(x-startX)*3.3f/Math.max(1,v.getWidth()),1.5f,4.78f);
+                          headPitch=clamp(headPitch-(y-startY)*1.8f/Math.max(1,v.getHeight()),-.85f,1.22f);
+                      }
+                  }else if(e.getPointerCount()>=2){
+                      float now=(float)Math.hypot(e.getX(1)-x,e.getY(1)-y);
+                      float cx=.5f*(x+e.getX(1)),cy=.5f*(y+e.getY(1));
+                      if(action==MotionEvent.ACTION_MOVE && span>8 && now>8) {
+                          distance=clamp(distance*span/now,4.4f,140f);
+                          // Translate the orbit centre with the two-finger midpoint.
+                          float scale=.592f*distance/Math.max(1,v.getHeight());
+                          float dx=(midX-cx)*scale;
+                          float dz=(midY-cy)*scale/Math.max(.32f,(float)Math.sin(pitch));
+                          float sin=(float)Math.sin(yaw),cos=(float)Math.cos(yaw);
+                          panX=clamp(panX+cos*dx+sin*dz,-320f,320f);
+                          panZ=clamp(panZ-sin*dx+cos*dz,-320f,320f);
+                      }
+                      midX=cx; midY=cy;
+                      span=now;
+                  }else{
+                      if(action==MotionEvent.ACTION_MOVE){
+                          yaw-=(x-startX)*5f/Math.max(1,v.getWidth());
+                          pitch=clamp(pitch+(y-startY)*2f/Math.max(1,v.getHeight()),.035f,1.545f);
+                      }
+                      span=0;
+                  }
+                  startX=x; startY=y;
+                  return true;
+              }
+              private void fail(Throwable e){
+                  failed=true;
+                  fps.setText("ОШИБКА");
+                  hint.setVisibility(View.VISIBLE);
+                  hint.setText("OGRE 06  /  "+e.toString());
+                  hint.setTextIsSelectable(true);
+                  android.util.Log.e("RoRStage6","Renderer error",e);
+              }
+              private void queue(){
+                  if(active && ready && !queued && !failed) {
+                      Choreographer.getInstance().postFrameCallback(this);queued=true;
+                  }
+              }
+              private void stop(){
+                  Choreographer.getInstance().removeFrameCallback(this);
+                  queued=false;last=sample=lastReadout=0;frames=steps=0;
+              }
+              @Override public void surfaceCreated(SurfaceHolder h){
+                  if(failed || app==0) return;
+                  try {
+                      gpu=attach(app,h.getSurface(),directory);
+                      ready=true;queue();
+                  }catch(RuntimeException | LinkageError e){fail(e);}
+              }
+              @Override public void surfaceChanged(SurfaceHolder h,int format,int w,int ht){queue();}
+              @Override public void surfaceDestroyed(SurfaceHolder h){
+                  stop();
+                  if(ready && app!=0){
+                      try {detach(app);}catch(RuntimeException | LinkageError e){fail(e);}
+                  }
+                  ready=false;
+              }
+              private void updateMeters(long now,int tris,boolean reset){
+                  // Keep the frame rate independent of the physics rate, even while paused.
+                  if(sample==0) sample=now;
+                  else{
+                      if(tris>0) frames++;
+                      steps+=Math.round(meters[0]);
+                  }
+                  if(tris>0 && hint.getVisibility()!=View.GONE) hint.setVisibility(View.GONE);
+                  if(now-sample>=500000000L){
+                      double hz=1e9/(now-sample);
+                      fps.setText(String.format(Locale.US,"%.0f FPS     ·     %.0f шаг/с",frames*hz,steps*hz));
+                      fps.setTooltipText(gpu+"  ·  "+tris+" тр.");
+                      if(frames==0){
+                          hint.setText("OGRE не вывел геометрию");
+                          hint.setVisibility(View.VISIBLE);
+                      }
+                      sample=now; frames=steps=0;
+                  }
+                  if(reset || lastReadout==0 || now-lastReadout>=50000000L){
+                      float compression=Math.round(meters[1]*10f)*.1f;
+                      float clearance=Math.round(meters[2]*100f)*.01f;
+                      info.setText(String.format(Locale.US,"Сжатие %.1f%%  ·  Пик %.1f%%  ·  %.2f м",
+                          compression,meters[4],clearance).replace('.',','));
+                      int broken=Math.round(meters[3]);
+                      if(broken>0) damage.setText("Разорвано балок  "+broken);
+                      damage.setVisibility(broken>0?View.VISIBLE:View.GONE);
+                      lastReadout=now;
+                  }
+              }
+              @Override public void doFrame(long now){
+                  queued=false;
+                  if(!active || !ready || failed) return;
+                  float dt=last==0?0f:Math.max(0f,(now-last)*1e-9f);
+                  if(spinning) yaw=(yaw+Math.min(.08f,dt)*.24f)%6.2831853f;
+                  last=now;
+                  try {
+                      int reset=pendingReset;
+                      pendingReset=0;
+                      int tris=frame(app,inside?headYaw:yaw,inside?headPitch:pitch,distance,
+                          inside,gravel,grid,panX,panZ,dt,reset,paused,slow,skeleton,meters);
+                      updateMeters(now,tris,reset!=0);
+                  }catch(RuntimeException | LinkageError e){fail(e);}
+                  queue();
+              }
+              @Override protected void onResume(){super.onResume();active=true;queue();}
+              @Override protected void onPause(){active=false;stop();super.onPause();}
+              @Override protected void onDestroy(){
+                  stop();
+                  if(app!=0) {
+                      try { destroy(app); } catch(RuntimeException | LinkageError e){ android.util.Log.e("RoRStage6","Shutdown",e); }
+                      app=0;
+                  }
+                  super.onDestroy();
+              }
+          }
+          ROR_STAGE6_FILE_2
+          cat > app/Application.h <<'ROR_STAGE6_FILE_3'
+          /*
+              This source file is part of the unofficial Rigs of Rods Android viewer
+              Copyright 2027 Rigs-of-Rods-Android contributors
+
+              For more information, see http://www.rigsofrods.org/
+
+              Rigs of Rods is free software: you can redistribute it and/or modify
+              it under the terms of the GNU General Public License version 3, as
+              published by the Free Software Foundation.
+
+              Rigs of Rods is distributed in the hope that it will be useful,
+              but WITHOUT ANY WARRANTY; without even the implied warranty of
+              MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+              GNU General Public License for more details.
+
+              You should have received a copy of the GNU General Public License
+              along with Rigs of Rods. If not, see <http://www.gnu.org/licenses/>.
+          */
+          #pragma once
+          // Standalone viewer bridge for utils/GenericFileFormat.h:36-44,95-107.
+          // The viewer owns a single document. No AngelScript VM or desktop console.
+          #include <cassert>
+          #include <cstdint>
+          #include <cstdio>
+          #include <cstring>
+          #include <iterator>
+          #include <sstream>
+          #include <stdexcept>
+          #include <string>
+          #define ROR_ASSERT(expr) assert(expr)
+          namespace AngelScript {
+          struct Context {
+              void SetException(const char* reason) { throw std::invalid_argument(reason); }
+          };
+          inline Context* asGetActiveContext() { return nullptr; }
+          }
+          namespace RoR {
+          template<class T> struct RefCountingObject {};
+          struct GenericDocument;
+          using GenericDocumentPtr = GenericDocument*;
+          constexpr const char* RGN_SERVER_SCRIPTS = "General";
+          struct Console {
+              enum MessageArea { CONSOLE_MSGTYPE_TERRN, CONSOLE_MSGTYPE_INFO, CONSOLE_SYSTEM_WARNING, CONSOLE_SYSTEM_ERROR };
+              void putMessage(int, int, const std::string& msg) { throw std::runtime_error(msg); }
+          };
+          namespace App {
+          inline Console* GetConsole() { static Console console; return &console; }
+          }
+          }
+          // The isolated document readers use fmt for diagnostics. Retain the arguments.
+          namespace fmt {
+          template<class... Args> std::string format(const char* pattern, const Args&... args) {
+              std::ostringstream s;
+              s << pattern;
+              int tail[] = {0, ((void)(s << ' ' << args), 0)...};
+              (void)tail;
+              return s.str();
+          }
+          }
+
+          // Forward declarations and desktop utility functions needed by the original
+          // ConfigFile, Terrn2FileFormat and OTCFileFormat compilation units only.
+          #include <Ogre.h>
+          #include <memory>
+          #include <Str.h>
+          #define TOSTRING(x) Ogre::StringConverter::toString(x)
+          #define PARSEINT(x) Ogre::StringConverter::parseInt(x)
+          #define PARSEREAL(x) Ogre::StringConverter::parseReal(x)
+          namespace RoR {
+          class ConfigFile;
+          struct OTCDocument;
+          struct Terrn2Document;
+          using OTCDocumentPtr = std::shared_ptr<OTCDocument>;
+          using Terrn2DocumentPtr = std::shared_ptr<Terrn2Document>;
+          // The packager strictly checks UTF-8 before bundling these fixed configs.
+          inline std::string SanitizeUtf8String(const std::string& s) { return s; }
+          inline std::string TrimStr(std::string s) { Ogre::StringUtil::trim(s); return s; }
+          inline void LOG(const std::string& s) { Ogre::LogManager::getSingleton().logMessage(s); }
+          template<class... A> inline void LogFormat(const char* fmt, A... args) {
+              char text[1024];
+              std::snprintf(text,sizeof(text),fmt,args...);
+              LOG(text);
+          }
+          inline void HandleGenericException(const std::string&) { throw; }
+          }
+          ROR_STAGE6_FILE_3
+          cat > app/Vehicle.hpp <<'ROR_STAGE6_FILE_4'
+          /*
+              This source file is part of the unofficial Rigs of Rods Android viewer
+              Copyright 2027 Rigs-of-Rods-Android contributors
+
+              For more information, see http://www.rigsofrods.org/
+
+              Rigs of Rods is free software: you can redistribute it and/or modify
+              it under the terms of the GNU General Public License version 3, as
+              published by the Free Software Foundation.
+
+              Rigs of Rods is distributed in the hope that it will be useful,
+              but WITHOUT ANY WARRANTY; without even the implied warranty of
+              MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+              GNU General Public License for more details.
+
+              You should have received a copy of the GNU General Public License
+              along with Rigs of Rods. If not, see <http://www.gnu.org/licenses/>.
+          */
+          #pragma once
+          #include <GenericFileFormat.h>
+          #include <Vec3.h>
+          #include <SimConstants.h>
+          #include <map>
+          #include <set>
+          #include <vector>
+          #include <cmath>
+
+          namespace RoR {
+          namespace Viewer {
+          struct UV { float u, v; };
+          struct Vertex { Vec3 pos, normal; UV uv; int node = -1; };
+          struct Prop {
+              std::string mesh;
+              Vec3 pos, xAxis, yAxis, angles;
+              int a, b, c;
+              Vec3 offset;
+          };
+
+          inline void require(bool ok, const std::string& reason) {
+              if (!ok) throw std::runtime_error(reason);
+          }
+
+          inline Vec3 unit(Vec3 p) {
+              const float d = p.length();
+              require(d > 1e-6f, "Degenerate vector in truck");
+              return p / d;
+          }
+
+          // The pinned DAF Semi uses numbered nodes, legacy shocks and simple wheels.
+          // The desktop RigDef parser and ActorSpawner stay untouched.
+          struct Vehicle {
+              struct Link {
+                  int a, b;
+                  float k, d, shortbound, longbound, precomp;
+              };
+              struct WheelData {
+                  int a, b, rigidity;
+                  float radius, mass, k, d;
+              };
+              float dryMass = 0.f;
+              std::vector<Link> beams, shocks, hydros;
+              std::vector<WheelData> tyres;
+              int cameraRefs[8] = {};
+              std::set<int> cabNodes;
+              std::map<int, Vec3> nodes;
+              std::map<std::string, std::vector<Vertex>> sections;
+              std::vector<Prop> props;
+              Vec3 driver;
+              std::string paint;
+              int wheels = 0, cabs = 0, tiles = 0;
+
+              static Vec3 toStage(Vec3 p) {
+                  // Centre at the middle of this truck and lift by its tyre radius.
+                  return {p.z - 1.25f, p.y + .54f, 3.04f - p.x};
+              }
+
+              // FlexMesh.cpp:97-159. Separate tyre and face UVs. The two rows of
+              // wheel nodes are offset by half a ray. Preserve both axle endpoints.
+              void wheel(const WheelData& data, int rays,
+                         const std::string& face, const std::string& band) {
+                  const Vec3 a = nodes.at(data.a), b = nodes.at(data.b);
+                  const float radius = data.radius;
+                  require(rays == 12 && std::abs(radius - .54f) < .001f, "Unexpected DAF wheel");
+                  const Vec3 axis = unit(b - a);
+                  const Vec3 up(0,1,0), across = up.crossProduct(axis);
+                  const float delta = 6.283185307f / rays;
+                  auto edge = [&](int row, int i, bool side) -> Vertex {
+                      const float angle = delta * (i + .5f * row);
+                      const Vec3 radial = up * (-std::cos(angle)) + across * std::sin(angle);
+                      const Vec3 p = (row ? b : a) + radial * radius;
+                      // ActorSpawnerFlow.cpp:151-165, ActorSpawner.cpp:4880-4919.
+                      // Physics starts at +Y and turns -15 degrees per node. The
+                      // face UVs start at -Y and run in the opposite direction.
+                      const int ray = (6 - i - row + 12) % 12;
+                      const int node = 80 + wheels * 24 + ray * 2 + row;
+                      if (side) return {p, row ? axis : -axis,
+                          {.5f + .5f * std::sin(delta*i), .5f + .5f * std::cos(delta*i)},node};
+                      return {p, radial, {float(i % 2), float(row)},node};
+                  };
+                  auto& f = sections[face];
+                  auto& t = sections[band];
+                  for (int i = 0; i < rays; ++i) {
+                      f.push_back({a,-axis,{.5f,.5f},data.a});
+                      f.push_back(edge(0,i,true));
+                      f.push_back(edge(0,i+1,true));
+                      f.push_back({b,axis,{.5f,.5f},data.b});
+                      f.push_back(edge(1,i+1,true));
+                      f.push_back(edge(1,i,true));
+                      t.push_back(edge(0,i,false));
+                      t.push_back(edge(1,i,false));
+                      t.push_back(edge(0,i+1,false));
+                      t.push_back(edge(0,i+1,false));
+                      t.push_back(edge(1,i,false));
+                      t.push_back(edge(1,i+1,false));
+                  }
+                  ++wheels;
+              }
+
+              void load(Ogre::DataStreamPtr stream) {
+                  // RoR utils/GenericFileFormat.cpp:1007-1030,1139-1154 handles the
+                  // original delimiters, comments, naked strings and final line.
+                  GenericDocument doc;
+                  doc.loadFromDataStream(stream, GenericDocument::OPTION_FIRST_LINE_IS_TITLE |
+                                                 GenericDocument::OPTION_ALLOW_NAKED_STRINGS);
+                  GenericDocContext line(&doc);
+                  std::string section;
+                  std::map<int, UV> uv;
+                  auto number = [&](int k) {
+                      require(line.isTokNumeric(k), "Expected number in " + section);
+                      return line.getTokNumeric(k);
+                  };
+                  auto id = [&](int k) {
+                      require(line.isTokInt(k), "Expected index in " + section);
+                      return line.getTokInt(k);
+                  };
+                  auto ref = [&](int k) {
+                      const int i = id(k);
+                      require(nodes.count(i) != 0, "Unknown node in " + section);
+                      return i;
+                  };
+                  auto name = [&](int k) {
+                      require(line.isTokString(k), "Expected asset name in " + section);
+                      return line.getTokString(k);
+                  };
+                  auto xyz = [&](int k) { return Vec3(number(k),number(k+1),number(k+2)); };
+                  for (; !line.endOfFile(); line.seekNextLine()) {
+                      if (line.isTokKeyword()) {
+                          section = line.getTokKeyword();
+                          if (section == "end") break;
+                          if (section == "submesh") {
+                              uv.clear(); // Same node, different UVs on each side of the cab.
+                              ++tiles;
+                          }
+                          continue;
+                      }
+                      if (section == "globals") {
+                          dryMass = number(0);
+                          paint = name(2);
+                      } else if (section == "nodes") {
+                          const int i = id(0);
+                          require(i >= 0 && i < 79 && nodes.emplace(i,toStage(xyz(1))).second,
+                                  "Invalid DAF node id");
+                      } else if (section == "beams" || section == "hydros") {
+                          // SimConstants.h:48-49, ActorSpawner.cpp:5672-5719. 'i'
+                          // only hides the visual. Steering stays neutral for the drop
+                          // (ActorForcesEuler.cpp:792-803), so hydros keep their rest length.
+                          auto& links = section == "beams" ? beams : hydros;
+                          links.push_back({ref(0),ref(1),DEFAULT_SPRING,DEFAULT_DAMP,0.f,0.f,1.f});
+                      } else if (section == "shocks") {
+                          // ActorSpawner.cpp:4282-4329. These bounds are length ratios.
+                          shocks.push_back({ref(0),ref(1),number(2),number(3),number(4),number(5),number(6)});
+                      } else if (section == "texcoords") {
+                          uv[id(0)] = {number(1),number(2)};
+                      } else if (section == "cab") {
+                          // FlexObj.cpp:57-64. Keep UV orientation. A trailing 'c'
+                          // also enables collisions in-game and does not hide a triangle.
+                          const int ia = id(0), ib = id(1), ic = id(2);
+                          const Vec3 a = nodes.at(ia), b = nodes.at(ib), c = nodes.at(ic);
+                          const Vec3 n = unit((b-a).crossProduct(c-a));
+                          auto& v = sections[paint];
+                          v.push_back({a,n,uv.at(ia),ia});
+                          v.push_back({b,n,uv.at(ib),ib});
+                          v.push_back({c,n,uv.at(ic),ic});
+                          // ActorSpawner.cpp:6614-6619, b6b0UID-semi.truck:803-806,904-905.
+                          if (line.isTokString(3) && name(3) == "c") cabNodes.insert({ia,ib,ic});
+                          ++cabs;
+                      } else if (section == "wheels") {
+                          // RigDef_Parser.cpp:416-429,2172-2181,3087-3094. The legacy
+                          // rigidity reference -40 resolves to 40. Only 9999 means absent.
+                          const int r = id(5);
+                          const int rigidity = r == 9999 ? -1 : std::abs(r);
+                          require(rigidity == -1 || nodes.count(rigidity), "Invalid wheel rigidity node");
+                          tyres.push_back({ref(3),ref(4),rigidity,number(0),number(9),number(10),number(11)});
+                          wheel(tyres.back(),id(2),name(12),name(13));
+                      } else if (section == "props") {
+                          // GfxActor.cpp:2346-2357. Offsets use the full node spans.
+                          const int a = id(0), b = id(1), c = id(2);
+                          const Vec3 p = nodes.at(a), x = nodes.at(b)-p, y = nodes.at(c)-p;
+                          const Vec3 offset = xyz(3);
+                          const Vec3 normal = unit(y.crossProduct(x));
+                          props.push_back({name(9),p+x*offset.x+y*offset.y+normal*offset.z,
+                                           unit(x),normal,xyz(6),a,b,c,offset});
+                      } else if (section == "cinecam") {
+                          driver = toStage(xyz(0));
+                          // ActorSpawner.cpp:6219-6248. Camera ties use all eight refs.
+                          for (int i = 0; i < 8; ++i) cameraRefs[i] = ref(i+3);
+                      }
+                  }
+                  require(section=="end" && !paint.empty() && driver.y>0 &&
+                          nodes.size()==79 && tiles==19 && cabs==126 && wheels==4 &&
+                          props.size()==5 && sections.size()==4, "Incomplete DAF Semi geometry");
+                  require(dryMass > 0 && beams.size()==315 && shocks.size()==8 &&
+                          hydros.size()==4 && cabNodes.size()==8, "Incomplete DAF Semi physics");
+              }
+          };
+          }
+          }
+          ROR_STAGE6_FILE_4
+          cat > app/Physics.hpp <<'ROR_STAGE6_FILE_5'
+          /*
+              This source file is part of the unofficial Rigs of Rods Android viewer
+              Copyright 2027 Rigs-of-Rods-Android contributors
+
+              For more information, see http://www.rigsofrods.org/
+
+              Rigs of Rods is free software: you can redistribute it and/or modify
+              it under the terms of the GNU General Public License version 3, as
+              published by the Free Software Foundation.
+
+              Rigs of Rods is distributed in the hope that it will be useful,
+              but WITHOUT ANY WARRANTY; without even the implied warranty of
+              MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+              GNU General Public License for more details.
+
+              You should have received a copy of the GNU General Public License
+              along with Rigs of Rods. If not, see <http://www.gnu.org/licenses/>.
+          */
+          #pragma once
+          #include "Vehicle.hpp"
+          #include <SimConstants.h>
+          #include <array>
+          #include <algorithm>
+          #include <limits>
+
+          namespace RoR {
+          namespace Viewer {
+          namespace Physics {
+          // Adapter for the branch subset compiled by kernel.sh from the fork.
+          // The storage is owned by a single, non-movable truck on the render thread.
+          using Vector3 = RoR::Vec3;
+          using Real = float;
+          #include "Math.inc"
+
+          struct Node {
+              Vec3 RelPosition, AbsPosition, Velocity, Forces;
+              float mass = 0, friction_coef = NODE_FRICTION_COEF_DEFAULT;
+              int pos = 0;
+              bool nd_immovable = false, nd_cab_node = false;
+          };
+          struct Stop {
+              float sbd_spring = DEFAULT_SPRING, sbd_damp = DEFAULT_DAMP;
+          };
+          enum Type { BEAM_NORMAL, BEAM_HYDRO, BEAM_VIRTUAL };
+          enum Bound { NOSHOCK, SHOCK1 };
+          struct Beam {
+              Node *p1, *p2;
+              float L, refL, k, d, shortbound = 0, longbound = 0, stress = 0;
+              float minmaxposnegstress = BEAM_DEFORM, maxposstress = BEAM_DEFORM;
+              float maxnegstress = -BEAM_DEFORM, strength = BEAM_BREAK;
+              float plastic_coef = BEAM_PLASTIC_COEF_DEFAULT;
+              bool bm_disabled = false, bm_broken = false, bm_inter_actor = false;
+              Type bm_type = BEAM_NORMAL;
+              Bound bounded = NOSHOCK;
+              const Stop* shock = nullptr;
+          };
+          struct SurfaceGrip {
+              float va, ms, mc, t2, vs;
+              float alpha = 2, strength = 1, solid_ground_level = 0;
+          };
+
+          inline Vec3 contact(Node* node, const SurfaceGrip* gm) {
+              // collision/Collisions.cpp:1241-1261,1300-1338. The two OTC pages
+              // are flat and dry with their surface at the same local y=0.
+              const Vec3 velocity = node->Velocity, normal(0,1,0);
+              const float dt = PHYSICS_DT, penetration = -node->AbsPosition.y, mass = node->mass;
+              Vec3 force;
+              #include "DryContact.inc"
+              return force;
+          }
+
+          struct Actor {
+              enum { CAMERA = 79, TYRES = 80, COUNT = 176, FIRST_SHOCK = 315, AFTER_SHOCK = 323 };
+              std::array<Node, COUNT> ar_nodes;
+              std::vector<Beam> ar_beams;
+              int ar_num_beams = 0;
+              Vec3 ar_origin;
+              Stop stop;
+              double m_pending = 0;
+              float gravity = DEFAULT_GRAVITY, m_peak = 0.f;
+
+              Actor() = default;
+              Actor(const Actor&) = delete;
+              Actor& operator=(const Actor&) = delete;
+              const Vec3& at(int id) const { return ar_nodes.at(id).AbsPosition; }
+              void CalcBeams(bool trigger_hooks);
+              int GetNumActiveConnectedBeams(int id) const {
+                  int count = 0;
+                  for (const Beam& b : ar_beams)
+                      if (!b.bm_disabled && (b.p1->pos == id || b.p2->pos == id)) ++count;
+                  return count;
+              }
+
+              Beam& link(int a, int b, float k, float d, Type type = BEAM_NORMAL) {
+                  ar_beams.emplace_back();
+                  Beam& e = ar_beams.back();
+                  e.p1 = &ar_nodes.at(a);
+                  e.p2 = &ar_nodes.at(b);
+                  e.bm_type = type;
+                  e.k = k;
+                  e.d = d;
+                  e.L = e.refL = (at(a)-at(b)).length();
+                  require(e.L > 0, "Zero length DAF beam");
+                  return e;
+              }
+
+              void wheel(const Vehicle::WheelData& w, int base) {
+                  // ActorSpawner.cpp:4853-4919,4933-4988,5411-5435. Two staggered
+                  // rings per tyre. The axle spans in this truck all point along +X.
+                  const Vec3 axis = unit(at(w.b)-at(w.a));
+                  const Vec3 y(0,1,0), z = axis.crossProduct(y);
+                  for (int j = 0; j < 24; ++j) {
+                      const float a = j * (6.283185307f / 24.f);
+                      auto& n = ar_nodes[base+j];
+                      n.AbsPosition = at((j&1) ? w.b : w.a) + (y*std::cos(a)-z*std::sin(a))*w.radius;
+                      n.mass = w.mass / 24.f;
+                  }
+                  auto spoke = [&](int hub, int end) {
+                      Beam& e = link(hub,end,w.k,w.d);
+                      e.bounded = SHOCK1;
+                      e.shortbound = .66f;
+                  };
+                  for (int j = 0; j < 24; j += 2) {
+                      const int a = base+j, b = a+1, c = base+(j+2)%24, d = c+1;
+                      spoke(w.a,a);
+                      spoke(w.b,b);
+                      link(w.b,a,w.k,w.d);
+                      link(w.a,b,w.k,w.d);
+                      link(a,b,w.k,w.d);
+                      link(a,c,w.k,w.d);
+                      link(b,d,w.k,w.d);
+                      link(b,c,w.k,w.d);
+                      if (w.rigidity >= 0) {
+                          const Vec3 p = at(w.rigidity);
+                          const bool nearA = (p-at(w.a)).squaredLength() < (p-at(w.b)).squaredLength();
+                          link(w.rigidity,nearA ? a : b,w.k,w.d,BEAM_VIRTUAL);
+                      }
+                  }
+              }
+
+              void distributeMass(float dryMass) {
+                  // Actor.cpp:723-813. The disabled hook on node 34 still counts
+                  // toward the mass distribution (ActorSpawner.cpp:6124-6139).
+                  float total = HOOK_RANGE_DEFAULT;
+                  ar_nodes[0].mass = ar_nodes[34].mass = .5f * HOOK_RANGE_DEFAULT;
+                  for (auto& b : ar_beams) {
+                      if (b.bm_type == BEAM_VIRTUAL) continue;
+                      for (auto* p : {b.p1,b.p2}) {
+                          if (p->pos >= TYRES) continue;
+                          p->mass += .5f*b.refL;
+                          total += .5f*b.refL;
+                      }
+                  }
+                  for (int i = 0; i < TYRES; ++i) {
+                      float kg = i == CAMERA ? 20.f : ar_nodes[i].mass*dryMass/total;
+                      ar_nodes[i].mass = std::max(DEFAULT_MINIMASS,kg);
+                  }
+              }
+
+              void reset(const Vehicle& v, int mode, float g) {
+                  gravity = g;
+                  m_peak = 0.f;
+                  m_pending = 0;
+                  ar_beams.clear();
+                  ar_beams.reserve(743);
+                  ar_nodes.fill(Node{});
+                  for (int i = 0; i < COUNT; ++i) ar_nodes[i].pos = i;
+                  for (auto& pair : v.nodes) ar_nodes.at(pair.first).AbsPosition = pair.second;
+                  for (int i : v.cabNodes) ar_nodes.at(i).nd_cab_node = true;
+                  ar_nodes[CAMERA].AbsPosition = v.driver;
+                  require(v.beams.size()==315 && v.shocks.size()==8 && v.hydros.size()==4 &&
+                          v.tyres.size()==4, "Unexpected DAF topology");
+                  for (const auto& b : v.beams) link(b.a,b.b,b.k,b.d);
+                  // ActorSpawner.cpp:4310-4341. Signed steering rates stay neutral.
+                  for (const auto& b : v.shocks) {
+                      auto& e = link(b.a,b.b,b.k,b.d,BEAM_HYDRO);
+                      e.refL *= b.precomp;
+                      e.L = e.refL;
+                      e.strength *= 4.f;
+                      e.bounded = SHOCK1;
+                      e.shock = &stop;
+                      e.shortbound = b.shortbound;
+                      e.longbound = b.longbound;
+                  }
+                  for (const auto& b : v.hydros) link(b.a,b.b,b.k,b.d,BEAM_HYDRO);
+                  // RigDef_File.h:607-613 and ActorSpawner.cpp:6219-6248.
+                  for (int i : v.cameraRefs) link(CAMERA,i,8000.f,800.f);
+                  for (int i = 0; i < 4; ++i) wheel(v.tyres[i],TYRES+i*24);
+                  ar_num_beams = int(ar_beams.size());
+                  require(ar_num_beams == 743, "Incomplete wheel graph");
+                  distributeMass(v.dryMass);
+
+                  // Only initial conditions change between tests. Determine clearance
+                  // from the lowest physical node after rolling the chassis.
+                  const float angle = mode == 3 ? 1.22173048f : 0.f; // 70 degrees
+                  const float c = std::cos(angle), s = std::sin(angle);
+                  float floor = std::numeric_limits<float>::max();
+                  for (auto& n : ar_nodes) {
+                      const Vec3 p = n.AbsPosition - Vec3(0,1.42f,0);
+                      n.RelPosition = Vec3(p.x*c-p.y*s,p.x*s+p.y*c,p.z);
+                      if (n.pos != CAMERA) floor = std::min(floor,n.RelPosition.y);
+                  }
+                  ar_origin = Vec3(0,(mode >= 2 ? 1.f : 0.f)-floor,0);
+                  for (auto& n : ar_nodes) {
+                      n.AbsPosition = n.RelPosition+ar_origin;
+                      n.Forces = Vec3(0,n.mass*gravity,0);
+                  }
+              }
+
+              void step(const SurfaceGrip* grip) {
+                  // ActorForcesEuler.cpp:46-65,1609-1646. React to existing node
+                  // forces before integration. The beams feed the next fixed step.
+                  for (int i = 0; i < COUNT; ++i) {
+                      Node& n = ar_nodes[i];
+                      if (i != CAMERA && n.AbsPosition.y < 0.f) n.Forces += contact(&n,grip);
+                      #include "Euler.inc"
+                  }
+                  CalcBeams(false);
+                  m_peak = std::max(m_peak,compression());
+              }
+
+              float clearance() const {
+                  float lowest = at(TYRES).y;
+                  for (int i=TYRES+1; i<COUNT; ++i) lowest = std::min(lowest,at(i).y);
+                  return std::max(0.f,lowest);
+              }
+              float compression() const {
+                  float peak = -10000.f;
+                  for (int i=FIRST_SHOCK; i<AFTER_SHOCK; ++i) {
+                      const Beam& e = ar_beams[i];
+                      const float length = (e.p1->RelPosition-e.p2->RelPosition).length();
+                      peak = std::max(peak,100.f*(1.f-length/e.refL));
+                  }
+                  return peak;
+              }
+              int advance(float seconds, bool gravel, bool paused, bool slow, float* meters) {
+                  static const SurfaceGrip surfaces[] = {
+                      #include "Grip.inc"
+                  };
+                  constexpr int hz = 2000;
+                  static_assert(PHYSICS_DT == 1.f/hz, "Review physics time base");
+                  int steps = 0, broken = 0;
+                  if (!paused) {
+                      // Discard long background/UI stalls, never enlarge the Euler step.
+                      m_pending += std::min(.05f,std::max(0.f,seconds))*double(hz)*(slow ? .25 : 1.);
+                      steps = int(m_pending + 1.e-7);
+                      m_pending -= steps;
+                      for (int i=0; i<steps; ++i) step(&surfaces[gravel ? 1 : 0]);
+                  }
+                  for (const auto& n : ar_nodes)
+                      if (!(n.RelPosition.squaredLength() < 10000.f))
+                          throw std::runtime_error("DAF physics out of bounds");
+                  for (const auto& b : ar_beams) broken += b.bm_broken;
+                  meters[0] = float(steps);
+                  meters[1] = compression();
+                  meters[2] = clearance();
+                  meters[3] = float(broken);
+                  meters[4] = m_peak;
+                  return steps;
+              }
+          };
+
+          #include "Beams.inc"
+          } } }
+          ROR_STAGE6_FILE_5
+          cat > app/Shade.hpp <<'ROR_STAGE6_FILE_6'
+          /*
+              This source file is part of the unofficial Rigs of Rods Android viewer
+              Copyright 2027 Rigs-of-Rods-Android contributors
+
+              For more information, see http://www.rigsofrods.org/
+
+              Rigs of Rods is free software: you can redistribute it and/or modify
+              it under the terms of the GNU General Public License version 3, as
+              published by the Free Software Foundation.
+
+              Rigs of Rods is distributed in the hope that it will be useful,
+              but WITHOUT ANY WARRANTY; without even the implied warranty of
+              MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+              GNU General Public License for more details.
+
+              You should have received a copy of the GNU General Public License
+              along with Rigs of Rods. If not, see <http://www.gnu.org/licenses/>.
+          */
+          #pragma once
+          #include "Vehicle.hpp"
+          #include <algorithm>
+          #include <cstdint>
+
+          namespace RoR { namespace Viewer {
+          // The viewer keeps the truck stationary. Rasterize its triangles onto the flat
+          // ground once, using the same sunlight vector as both lighting shaders.
+          struct Shade {
+              enum { pixels = 256 };
+              std::vector<unsigned char> rgba;
+              Shade(const Vehicle& truck) {
+                  const int n = pixels;
+                  std::vector<float> coverage(n*n), tmp(n*n);
+                  auto project = [](Vec3 p) -> UV {
+                      return {(.5f+(p.x-.68f*p.y)/14.f)*pixels,
+                              (.5f+(p.z-.42f*p.y)/14.f)*pixels};
+                  };
+                  auto edge = [](UV a, UV b, UV p) {
+                      return (b.u-a.u)*(p.v-a.v)-(b.v-a.v)*(p.u-a.u);
+                  };
+                  for (const auto& pair : truck.sections) {
+                      const auto& vertices = pair.second;
+                      for (size_t i=0; i+2<vertices.size(); i+=3) {
+                          UV a=project(vertices[i].pos), b=project(vertices[i+1].pos);
+                          UV c=project(vertices[i+2].pos);
+                          if (std::abs(edge(a,b,c)) < .0001f) continue;
+                          const int x0=std::max(0,int(std::min({a.u,b.u,c.u})));
+                          const int x1=std::min(n-1,int(std::max({a.u,b.u,c.u})));
+                          const int y0=std::max(0,int(std::min({a.v,b.v,c.v})));
+                          const int y1=std::min(n-1,int(std::max({a.v,b.v,c.v})));
+                          for (int y=y0; y<=y1; ++y) for (int x=x0; x<=x1; ++x) {
+                              const UV p{x+.5f,y+.5f};
+                              const float u=edge(a,b,p), v=edge(b,c,p), w=edge(c,a,p);
+                              if (std::min({u,v,w})>=0 || std::max({u,v,w})<=0)
+                                  coverage[y*n+x]=1.f;
+                          }
+                      }
+                  }
+                  // Small separable filter to soften the silhouette.
+                  for (int stride : {1,n}) {
+                      for (int y=2; y<n-2; ++y) for (int x=2; x<n-2; ++x) {
+                          const int i=y*n+x;
+                          tmp[i]=(coverage[i-2*stride]+coverage[i+2*stride]+
+                              4.f*(coverage[i-stride]+coverage[i+stride])+6.f*coverage[i])*.0625f;
+                      }
+                      coverage.swap(tmp);
+                  }
+                  rgba.resize(4*n*n,255);
+                  for (int i=0; i<n*n; ++i) rgba[4*i]=static_cast<unsigned char>(coverage[i]*255.f+.5f);
+              }
+          };
+          } }
+          ROR_STAGE6_FILE_6
+          cat > app/Terrain.hpp <<'ROR_STAGE6_FILE_7'
+          /*
+              This source file is part of the unofficial Rigs of Rods Android viewer
+              Copyright 2027 Rigs-of-Rods-Android contributors
+
+              For more information, see http://www.rigsofrods.org/
+
+              Rigs of Rods is free software: you can redistribute it and/or modify
+              it under the terms of the GNU General Public License version 3, as
+              published by the Free Software Foundation.
+
+              Rigs of Rods is distributed in the hope that it will be useful,
+              but WITHOUT ANY WARRANTY; without even the implied warranty of
+              MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+              GNU General Public License for more details.
+
+              You should have received a copy of the GNU General Public License
+              along with Rigs of Rods. If not, see <http://www.gnu.org/licenses/>.
+          */
+          #pragma once
+          #include "Vehicle.hpp"
+          #include "Shade.hpp"
+          #include <Terrn2FileFormat.h>
+          #include <OTCFileFormat.h>
+
+          namespace RoR { namespace Viewer {
+
+          // Display the two flat, single-page Simple2 maps. Original readers handle
+          // legacy defaults (Pages_X vs PagesX), page filenames and commented lines.
+          // Flat=1 intentionally has no simple2.png. There is only one base layer,
+          // so no layer blend is applied, regardless of the legacy default alpha.
+          struct Surface {
+              Ogre::Vector3 spawn, grid;
+              Ogre::String sky, colour, normal;
+              float width, depth, tile, gravity;
+
+              void read(const Ogre::String& source, const Ogre::String& group) {
+                  auto& files=Ogre::ResourceGroupManager::getSingleton();
+                  auto stream=files.openResource(source,group);
+                  Terrn2Parser reader;
+                  auto map=reader.LoadTerrn2(stream);
+                  require(map && !map->has_water && map->tobj_files.size()==1,
+                          "Expected Simple2 dry terrain in "+source);
+                  spawn=map->start_position;
+                  gravity=map->gravity;
+                  sky=map->cubemap_config;
+                  OTCParser otc;
+                  const auto& config=map->ogre_ter_conf_filename;
+                  stream=files.openResource(config,group);
+                  require(otc.LoadMasterConfig(stream,config.c_str()),"Cannot read "+config);
+                  auto world=otc.GetDefinition();
+                  require(world && world->is_flat && world->pages.size()==1 &&
+                          world->norm_map_enabled && world->spec_map_enabled,
+                          "Unsupported terrain page layout");
+                  width=float(world->world_size_x);
+                  depth=float(world->world_size_z);
+                  auto& page=world->pages.front();
+                  stream=files.openResource(page.pageconf_filename,group);
+                  require(otc.LoadPageConfig(stream,page,page.pageconf_filename.c_str()) &&
+                          page.layers.size()==1,"Cannot read "+page.pageconf_filename);
+                  const auto& layer=page.layers.front();
+                  tile=layer.world_size;
+                  colour=layer.diffusespecular_filename;
+                  normal=layer.normalheight_filename;
+                  require(tile>0 && width==1024 && depth==1024 && spawn==world->origin_pos,
+                          "Unexpected Simple2 dimensions or origin");
+
+                  // simple2.tobj:1 is a single grid record. GenericDocument keeps its
+                  // comma/space syntax. No changes to the desktop TOBJ parser.
+                  GenericDocument objects;
+                  objects.loadFromDataStream(files.openResource(map->tobj_files.front(),group),
+                                             GenericDocument::OPTION_ALLOW_NAKED_STRINGS);
+                  GenericDocContext row(&objects);
+                  require(row.isTokKeyword() && row.getTokKeyword()=="grid" &&
+                          row.isTokNumeric(1) && row.isTokNumeric(2) && row.isTokNumeric(3),
+                          "Missing reference grid");
+                  grid=Ogre::Vector3(row.getTokNumeric(1),row.getTokNumeric(2),row.getTokNumeric(3))-spawn;
+              }
+          };
+
+          struct TerrainView {
+              float gravity=0.f;
+              Ogre::ManualObject* pages[2]={nullptr,nullptr};
+              Ogre::ManualObject* grid=nullptr;
+              void select(bool gravel,bool showGrid) {
+                  pages[0]->setVisible(!gravel);
+                  pages[1]->setVisible(gravel);
+                  grid->setVisible(showGrid);
+              }
+
+              void setShadow(float dx,float dz,float angle,float height,float upright) {
+                  const float c=std::cos(angle), s=std::sin(angle);
+                  const float h=std::max(0.f,height);
+                  const float up=std::max(0.f,std::min(1.f,upright));
+                  // Shade.hpp projects toward -(.68,.42). Compensate for yaw at
+                  // chassis height so the light stays in world space as the DAF turns.
+                  constexpr float chassis=1.29f;
+                  const Ogre::Vector4 pose(dx,dz,c,s);
+                  const Ogre::Vector4 shadow((.68f*c-.42f*s)*(chassis+h)-.68f*chassis,
+                                             (.68f*s+.42f*c)*(chassis+h)-.42f*chassis,
+                                             up/(1.f+.05f*h),(.6f+.4f*up)/(1.f+1.65f*h));
+                  // Lose the four fixed tyre patches on lift or roll. Keep a softer
+                  // footprint under the body even when it rests on its side.
+                  const float contact=std::max(0.f,1.f-4.f*h-18.f*(1.f-up));
+                  for (auto* page : pages) {
+                      const auto& mat=page->getSection(0)->getMaterial();
+                      auto fs=mat->getTechnique(0)->getPass(0)->getFragmentProgramParameters();
+                      fs->setNamedConstant("uPose",pose);
+                      fs->setNamedConstant("uShadow",shadow);
+                      fs->setNamedConstant("uContact",contact);
+                  }
+              }
+          };
+
+          inline Ogre::Pass* setup(Ogre::MaterialPtr mat,const Ogre::String& shader) {
+              auto* pass=mat->getTechnique(0)->getPass(0);
+              pass->setLightingEnabled(false);
+              pass->setCullingMode(Ogre::CULL_NONE);
+              pass->setVertexProgram("SimpleVS");
+              pass->setFragmentProgram(shader);
+              pass->getVertexProgramParameters()->setNamedAutoConstant(
+                  "uMVP",Ogre::GpuProgramParameters::ACT_WORLDVIEWPROJ_MATRIX);
+              return pass;
+          }
+
+          inline void setupSky(Ogre::SceneManager* scene,const Ogre::String& name,const Ogre::String& group) {
+              // ror.material:694-712. OGRE clones the six separateUV frames in
+              // OgreSkyRenderer.cpp:297-346 and moves the cube with the camera.
+              auto sky=Ogre::MaterialManager::getSingleton().getByName(name,group);
+              require(sky && sky->getNumTechniques() && sky->getTechnique(0)->getNumPasses(),
+                      "Missing Simple2 sky material");
+              auto* pass=setup(sky,"SkyFS");
+              require(pass->getNumTextureUnitStates()==1,"Expected one sky texture unit");
+              auto* faces=pass->getTextureUnitState(0);
+              require(faces->getNumFrames()==6,"Incomplete skybox");
+              for (unsigned i=0; i<6; ++i) {
+                  const Ogre::String file=faces->getFrameTextureName(i);
+                  auto tex=Ogre::TextureManager::getSingleton().load(file,group);
+                  require(tex && tex->isLoaded(),"Sky face failed: "+file);
+              }
+              pass->getFragmentProgramParameters()->setNamedConstant("uSky",0);
+              sky->load();
+              require(!sky->getSupportedTechniques().empty(),"No skybox technique");
+              scene->setSkyBox(true,name,100.f,true,Ogre::Quaternion::IDENTITY,group);
+          }
+
+          inline Ogre::ManualObject* makePage(Ogre::SceneManager* scene,const Surface& s,
+                                              const Ogre::String& name,const Ogre::String& group,
+                                              const Ogre::TexturePtr& shadow) {
+              auto mat=Ogre::MaterialManager::getSingleton().create(name,group);
+              auto* pass=setup(mat,"LandFS");
+              auto fs=pass->getFragmentProgramParameters();
+              fs->setNamedAutoConstant("uEye",Ogre::GpuProgramParameters::ACT_CAMERA_POSITION);
+              fs->setNamedConstant("uDiffuse",0);
+              fs->setNamedConstant("uNormal",1);
+              fs->setNamedConstant("uShade",2);
+              for (const auto& file : {s.colour,s.normal}) {
+                  auto tex=Ogre::TextureManager::getSingleton().load(file,group,Ogre::TEX_TYPE_2D,Ogre::MIP_UNLIMITED);
+                  require(tex && tex->isLoaded(),"Terrain texture failed: "+file);
+                  auto* u=pass->createTextureUnitState();
+                  u->setTexture(tex);
+                  u->setTextureAddressingMode(Ogre::TAM_WRAP);
+                  u->setTextureFiltering(Ogre::TFO_ANISOTROPIC);
+                  u->setTextureAnisotropy(4);
+              }
+              auto* mask=pass->createTextureUnitState();
+              mask->setTexture(shadow);
+              mask->setTextureAddressingMode(Ogre::TAM_CLAMP);
+              mask->setTextureFiltering(Ogre::FO_LINEAR,Ogre::FO_LINEAR,Ogre::FO_NONE);
+              mat->load();
+              require(!mat->getSupportedTechniques().empty(),"No terrain technique");
+              auto* m=scene->createManualObject(name);
+              m->begin(name,Ogre::RenderOperation::OT_TRIANGLE_LIST,group);
+              // Flat page, no height samples. Rebase around StartPosition to retain
+              // precision. OGRE ALIGN_X_Z maps increasing Z to increasing V.
+              auto corner=[&](float x,float z) {
+                  m->position(x-s.spawn.x,-s.spawn.y,z-s.spawn.z);
+                  m->textureCoord(x/s.tile,z/s.tile);
+              };
+              corner(0,0); corner(s.width,s.depth); corner(s.width,0);
+              corner(0,0); corner(0,s.depth); corner(s.width,s.depth);
+              m->end();
+              m->setCastShadows(false);
+              scene->getRootSceneNode()->createChildSceneNode()->attachObject(m);
+              return m;
+          }
+
+          inline Ogre::ManualObject* referenceGrid(Ogre::SceneManager* scene,const Ogre::Vector3& offset,
+                                                   const Ogre::String& group) {
+              // TerrainObjectManager.cpp:103-155. Two half-segments per line so each
+              // axis can fade from its centre colour to white at both ends.
+              auto mat=Ogre::MaterialManager::getSingleton().create("Measure",group);
+              auto* pass=setup(mat,"GridFS");
+              pass->setDepthWriteEnabled(false);
+              mat->load();
+              auto* obj=scene->createManualObject("ReferenceGrid");
+              obj->setCastShadows(false);
+              obj->begin("Measure",Ogre::RenderOperation::OT_LINE_LIST,group);
+              auto point=[&](float x,float z,const Ogre::Vector3& rgb) {
+                  obj->position(x,0,z);
+                  obj->textureCoord(rgb.x,rgb.y,rgb.z);
+              };
+              const Ogre::Vector3 white(1,1,1), grey(.2f,.2f,.2f);
+              for (int i=-25; i<=25; ++i) {
+                  const auto x=i==0 ? Ogre::Vector3(1,0,0) : grey;
+                  const auto z=i==0 ? Ogre::Vector3(0,0,1) : grey;
+                  point(-25,i,white); point(0,i,x); point(0,i,x); point(25,i,white);
+                  point(i,-25,white); point(i,0,z); point(i,0,z); point(i,25,white);
+              }
+              obj->end();
+              obj->setRenderQueueGroup(Ogre::RENDER_QUEUE_MAIN+1);
+              scene->getRootSceneNode()->createChildSceneNode(offset)->attachObject(obj);
+              return obj;
+          }
+
+          inline void createTerrain(Ogre::SceneManager* scene,const Vehicle& truck,TerrainView& view,
+                                    const Ogre::String& group) {
+              Surface asphalt,gravel;
+              asphalt.read("simple2_a.terrn2",group);
+              gravel.read("simple2.terrn2",group);
+              require(asphalt.sky==gravel.sky && asphalt.grid==gravel.grid &&
+                      asphalt.gravity==gravel.gravity,"Mismatched Simple2 maps");
+              view.gravity=asphalt.gravity;
+              setupSky(scene,asphalt.sky,group);
+              Shade shadow(truck);
+              Ogre::Image image;
+              image.loadDynamicImage(shadow.rgba.data(),Shade::pixels,Shade::pixels,Ogre::PF_BYTE_RGBA);
+              auto texture=Ogre::TextureManager::getSingleton().loadImage("DafShade",group,image,Ogre::TEX_TYPE_2D,0);
+              view.pages[0]=makePage(scene,asphalt,"Asphalt",group,texture);
+              view.pages[1]=makePage(scene,gravel,"Gravel",group,texture);
+              view.grid=referenceGrid(scene,asphalt.grid,group);
+              view.select(false,false);
+              view.setShadow(0.f,0.f,0.f,0.f,1.f);
+          }
+          } }
+          ROR_STAGE6_FILE_7
+          cat > app/Shaders.hpp <<'ROR_STAGE6_FILE_8'
+          /*
+              This source file is part of the unofficial Rigs of Rods Android viewer
+              Copyright 2027 Rigs-of-Rods-Android contributors
+
+              For more information, see http://www.rigsofrods.org/
+
+              Rigs of Rods is free software: you can redistribute it and/or modify
+              it under the terms of the GNU General Public License version 3, as
+              published by the Free Software Foundation.
+
+              Rigs of Rods is distributed in the hope that it will be useful,
+              but WITHOUT ANY WARRANTY; without even the implied warranty of
+              MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+              GNU General Public License for more details.
+
+              You should have received a copy of the GNU General Public License
+              along with Rigs of Rods. If not, see <http://www.gnu.org/licenses/>.
+          */
+          #pragma once
+          namespace RoR { namespace Viewer {
+          constexpr const char* vertexShader=R"GLSL(#version 100
+          precision highp float;
+          attribute vec4 vertex;
+          attribute vec3 normal;
+          attribute vec2 uv0;
+          uniform mat4 uWorld;
+          uniform mat4 uMVP;
+          varying highp vec3 P;
+          varying mediump vec3 N;
+          varying highp vec2 UV;
+          void main(){
+              gl_Position=uMVP*vertex;
+              P=(uWorld*vertex).xyz;
+              N=mat3(uWorld)*normal;
+              UV=uv0;
+          }
+          )GLSL";
+          constexpr const char* fragmentShader=R"GLSL(#version 100
+          precision highp float;
+          uniform vec3 uEye;
+          uniform sampler2D uMap;
+          uniform sampler2D uLayer;
+          uniform float uMode;
+          varying highp vec3 P;
+          varying mediump vec3 N;
+          varying highp vec2 UV;
+          void main(){
+              vec4 tex=texture2D(uMap,UV);
+              vec4 layer=texture2D(uLayer,UV);
+              bool body=uMode>.5 && uMode<1.5;
+              if(body && tex.a<=128./255.)discard;
+              if(uMode>1.5)tex.rgb=mix(tex.rgb,layer.rgb,layer.a);
+              vec3 V=normalize(uEye-P);
+              vec3 n=normalize(N);
+              if(dot(n,V)<0.)n=-n;
+              vec3 sun=normalize(vec3(.68,1.,.42));
+              vec3 rim=normalize(vec3(-.84,.5,-.4));
+              float key=max(0.,dot(n,sun));
+              float back=max(0.,dot(n,rim));
+              float occ=.54+.46*smoothstep(-.06,.88,P.y);
+              vec3 c=tex.rgb*(vec3(.61,.65,.71)+n.y*.11+vec3(.42,.389,.326)*key+vec3(.15,.168,.19)*back);
+              vec3 R=reflect(-V,n);
+              float f=.026+.45*pow(max(0.,1.-dot(n,V)),4.);
+              float softbox=smoothstep(.72,.88,R.y)+.68*smoothstep(.92,.98,abs(R.x))*smoothstep(-.4,.15,R.y);
+              float spec=pow(max(0.,dot(n,normalize(sun+V))),38.);
+              c+=vec3(.91,.95,1.)*(body?.49:.11)*(.14*softbox+spec*.55+f*(.36+softbox));
+              if(body)c+=layer.rgb*.64;
+              float fog=1.-exp(-max(0.,length(uEye-P)-6.)*.0031);
+              gl_FragColor=vec4(mix(c*occ,vec3(.83,.854,.852),fog),1.);
+          }
+          )GLSL";
+          } }
+          ROR_STAGE6_FILE_8
+          cat > app/Landscape.hpp <<'ROR_STAGE6_FILE_9'
+          /*
+              This source file is part of the unofficial Rigs of Rods Android viewer
+              Copyright 2027 Rigs-of-Rods-Android contributors
+
+              For more information, see http://www.rigsofrods.org/
+
+              Rigs of Rods is free software: you can redistribute it and/or modify
+              it under the terms of the GNU General Public License version 3, as
+              published by the Free Software Foundation.
+
+              Rigs of Rods is distributed in the hope that it will be useful,
+              but WITHOUT ANY WARRANTY; without even the implied warranty of
+              MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+              GNU General Public License for more details.
+
+              You should have received a copy of the GNU General Public License
+              along with Rigs of Rods. If not, see <http://www.gnu.org/licenses/>.
+          */
+          #pragma once
+          namespace RoR { namespace Viewer {
+          constexpr const char* simpleVS=R"GLSL(#version 100
+          precision highp float;
+          attribute vec4 vertex;
+          attribute vec3 uv0;
+          uniform mat4 uMVP;
+          varying highp vec3 P;
+          varying highp vec3 coord;
+          void main(){
+              gl_Position=uMVP*vertex;
+              P=vertex.xyz;
+              coord=uv0;
+          }
+          )GLSL";
+          constexpr const char* skyFS=R"GLSL(#version 100
+          precision highp float;
+          uniform sampler2D uSky;
+          varying highp vec3 coord;
+          void main(){
+              gl_FragColor=vec4(texture2D(uSky,coord.xy).rgb,1.);
+          }
+          )GLSL";
+          constexpr const char* gridFS=R"GLSL(#version 100
+          precision highp float;
+          varying highp vec3 coord;
+          void main(){
+              gl_FragColor=vec4(coord,1.);
+          }
+          )GLSL";
+          constexpr const char* landFS=R"GLSL(#version 100
+          precision highp float;
+          uniform sampler2D uDiffuse;
+          uniform sampler2D uNormal;
+          uniform sampler2D uShade;
+          uniform vec3 uEye;
+          uniform vec4 uPose;   // centre XZ, cos(yaw), sin(yaw)
+          uniform vec4 uShadow; // mask offset XZ, sunlight occlusion, ambient occlusion
+          uniform float uContact;
+          varying highp vec3 P;
+          varying highp vec3 coord;
+          void main(){
+              vec4 albedo=texture2D(uDiffuse,coord.xy);
+              vec3 n=texture2D(uNormal,coord.xy).rgb*2.-1.;
+              n=normalize(vec3(n.x,max(.25,n.z),-n.y));
+              vec3 V=normalize(uEye-P);
+              vec3 L=normalize(vec3(.68,1.,.42));
+              float ndl=max(0.,dot(n,L));
+              float spec=pow(max(0.,dot(n,normalize(L+V))),26.);
+              float fres=pow(max(0.,1.-dot(n,V)),5.);
+              vec2 local=mat2(uPose.z,uPose.w,-uPose.w,uPose.z)*(P.xz-uPose.xy);
+              float shade=uShadow.z*texture2D(uShade,(local+uShadow.xy)/14.+.5).r;
+              float sun=1.-shade;
+              vec3 light=vec3(.48,.54,.64)+sun*ndl*vec3(.79,.72,.64);
+              vec3 c=albedo.rgb*light;
+              c+=sun*vec3(1.,.96,.89)*spec*(.06+.29*albedo.a);
+              c+=vec3(.52,.67,.85)*(.035+.105*fres)*(.2+.8*sun);
+              // Ground contact at the two axles and soft occlusion under the chassis.
+              vec2 p=vec2(abs(local.x),local.y);
+              vec2 front=p-vec2(1.05,1.56),rear=p-vec2(.85,-2.26);
+              vec2 f=max(abs(front)-vec2(.14,.02),vec2(0.));
+              vec2 r=max(abs(rear)-vec2(.34,.02),vec2(0.));
+              float contact=exp(-dot(f,f)*36.)+exp(-dot(r,r)*36.);
+              vec2 base=max(abs(local)-vec2(.62,2.14),vec2(0.));
+              float under=exp(-dot(base,base)*1.32);
+              c*=(1.-.56*uShadow.w*under)*(1.-.82*uContact*contact);
+              float d=length(uEye-P);
+              float fog=1.-exp(-d*.0031);
+              c=mix(c,vec3(.83,.854,.852),fog);
+              gl_FragColor=vec4(c,1.);
+          }
+          )GLSL";
+          } }
+          ROR_STAGE6_FILE_9
+          cat > app/Stage.cpp <<'ROR_STAGE6_FILE_10'
+          /*
+              This source file is part of the unofficial Rigs of Rods Android viewer
+              Copyright 2027 Rigs-of-Rods-Android contributors
+
+              For more information, see http://www.rigsofrods.org/
+
+              Rigs of Rods is free software: you can redistribute it and/or modify
+              it under the terms of the GNU General Public License version 3, as
+              published by the Free Software Foundation.
+
+              Rigs of Rods is distributed in the hope that it will be useful,
+              but WITHOUT ANY WARRANTY; without even the implied warranty of
+              MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+              GNU General Public License for more details.
+
+              You should have received a copy of the GNU General Public License
+              along with Rigs of Rods. If not, see <http://www.gnu.org/licenses/>.
+          */
+          // Android DAF suspension test. All entry points run on the SurfaceView owner's thread.
+          #include <jni.h>
+          #include <android/native_window_jni.h>
+          #include <android/log.h>
+          #include <GLES2/gl2.h>
+          #include <Ogre.h>
+          #include <OgreGLES2Plugin.h>
+          #include <Vec3.h>
+          #include <memory>
+          #include <stdexcept>
+          #include "Physics.hpp"
+          #include "Shaders.hpp"
+          #include "Terrain.hpp"
+          #include "Landscape.hpp"
+
+          namespace {
+          using namespace Ogre;
+          void makeShader(const String& name, const char* source, GpuProgramType kind) {
+              auto program = HighLevelGpuProgramManager::getSingleton().createProgram(
+                  name, ResourceGroupManager::DEFAULT_RESOURCE_GROUP_NAME, "glsles", kind);
+              program->setSource(source);
+              program->load();
+              if (program->hasCompileError() || !program->isSupported())
+                  throw std::runtime_error("Shader unavailable: " + name);
+          }
+
+          using RoR::Viewer::require;
+          using RoR::Viewer::Vehicle;
+          const String& group() { return ResourceGroupManager::DEFAULT_RESOURCE_GROUP_NAME; }
+
+          // Adapt the original fixed-function OGRE scripts to OpenGL ES.
+          // Keep the two original layers for the DAF paint and the mirrors.
+          void prepareMaterial(const String& name, float mode) {
+              auto& mm = MaterialManager::getSingleton();
+              String map, overlay;
+              auto mat = mm.getByName(name,group());
+              require(mat && mat->getNumTechniques(), "Missing material " + name);
+              auto* src = mat->getTechnique(0);
+              const int expected = mode == 0.f ? 1 : 2;
+              require(src->getNumPasses() == expected, "Unexpected pass count in " + name);
+              for (int i = 0; i < expected; ++i) {
+                  auto* pass = src->getPass(i);
+                  require(pass->getNumTextureUnitStates() == 1, "Missing texture in " + name);
+                  (i ? overlay : map) = pass->getTextureUnitState(0)->getTextureName();
+              }
+              mat->removeAllTechniques();
+              auto* pass = mat->createTechnique()->createPass();
+              pass->setLightingEnabled(false);
+              // 'backmesh' panels also need their inward face in the cabin view.
+              pass->setCullingMode(CULL_NONE);
+              pass->setVertexProgram("DafVS");
+              pass->setFragmentProgram("DafFS");
+              auto vs = pass->getVertexProgramParameters();
+              vs->setNamedAutoConstant("uMVP",GpuProgramParameters::ACT_WORLDVIEWPROJ_MATRIX);
+              vs->setNamedAutoConstant("uWorld",GpuProgramParameters::ACT_WORLD_MATRIX);
+              auto fs = pass->getFragmentProgramParameters();
+              fs->setNamedAutoConstant("uEye",GpuProgramParameters::ACT_CAMERA_POSITION);
+              fs->setNamedConstant("uMap",0);
+              fs->setNamedConstant("uLayer",overlay.empty() ? 0 : 1);
+              fs->setNamedConstant("uMode",mode);
+              for (const auto& file : {map,overlay}) {
+                  if (file.empty()) continue;
+                  // Force a real decode now, so a failed texture never silently turns white.
+                  auto tex = TextureManager::getSingleton().load(file,group(),TEX_TYPE_2D,MIP_UNLIMITED);
+                  require(tex && tex->isLoaded() && tex->getWidth() > 0, "Cannot load " + file);
+                  auto* unit = pass->createTextureUnitState();
+                  unit->setTexture(tex);
+                  unit->setTextureFiltering(TFO_TRILINEAR);
+              }
+              mat->load();
+              require(!mat->getSupportedTechniques().empty(), "GLES technique failed for " + name);
+          }
+
+          SceneNode* addMesh(SceneManager* scene, const String& file) {
+              auto mesh = MeshManager::getSingleton().load(file,group());
+              require(mesh && !mesh->getSubMeshes().empty(),"Invalid mesh " + file);
+              for (const auto* part : mesh->getSubMeshes()) {
+                  auto* vertices = part->useSharedVertices ? mesh->sharedVertexData : part->vertexData;
+                  require(vertices && vertices->vertexDeclaration->findElementBySemantic(VES_NORMAL) &&
+                          vertices->vertexDeclaration->findElementBySemantic(VES_TEXTURE_COORDINATES,0),
+                          "Missing normal or UV0 in " + file);
+              }
+              auto* entity = scene->createEntity(mesh);
+              for (auto* sub : entity->getSubEntities()) {
+                  const auto& id = sub->getSubMesh()->getMaterialName();
+                  auto mat = MaterialManager::getSingleton().getByName(id,group());
+                  require(mat && mat->isLoaded(), "Missing prop material " + id);
+                  sub->setMaterial(mat);
+              }
+              auto* node = scene->getRootSceneNode()->createChildSceneNode();
+              node->attachObject(entity);
+              return node;
+          }
+
+          struct TruckView {
+              Vehicle truck;
+              RoR::Viewer::Physics::Actor actor;
+              ManualObject *skin=nullptr, *skeleton=nullptr;
+              SceneNode* steering=nullptr;
+              std::vector<SceneNode*> props;
+              bool bare=false;
+
+              Vector3 pos(int id) const { return actor.at(id); }
+              static Vector3 normalized(Vector3 v, const Vector3& fallback) {
+                  return v.squaredLength()>1.e-10f ? v.normalisedCopy() : fallback;
+              }
+              Quaternion cab() const {
+                  const auto x=normalized(pos(72)-pos(71),Vector3::UNIT_X);
+                  const auto z=normalized(x.crossProduct(pos(73)-pos(71)),Vector3::UNIT_Z);
+                  return Quaternion(x,z.crossProduct(x),z);
+              }
+
+              void updateSkin(bool first) {
+                  size_t index=0;
+                  for (const auto& pair : truck.sections) {
+                      if (first) skin->begin(pair.first,RenderOperation::OT_TRIANGLE_LIST,group());
+                      else skin->beginUpdate(index);
+                      ++index;
+                      const auto& vertices=pair.second;
+                      for (size_t i=0; i<vertices.size(); i+=3) {
+                          const auto* t=&vertices[i];
+                          const Vector3 a=pos(t[0].node), b=pos(t[1].node), c=pos(t[2].node);
+                          const Vector3 face=normalized((b-a).crossProduct(c-a),t[0].normal);
+                          const bool tread=t[0].node>=actor.TYRES;
+                          for (int j=0; j<3; ++j) {
+                              const auto& vert=t[j];
+                              const Vector3 p=pos(vert.node);
+                              auto n=face;
+                              if (tread) {
+                                  // Smooth across each tread ring without sharing sidewall normals.
+                                  const int k=vert.node-actor.TYRES;
+                                  n=normalized(p-pos(35+2*(k/24)+(k%2)),face);
+                              }
+                              skin->position(p);
+                              skin->normal(n);
+                              skin->textureCoord(vert.uv.u,vert.uv.v);
+                          }
+                      }
+                      skin->end();
+                  }
+                  // GfxActor.cpp:2346-2365. All five props use the simulated basis.
+                  for (size_t i=0; i<props.size(); ++i) {
+                      const auto& p=truck.props[i];
+                      const Vector3 root=pos(p.a), dx=pos(p.b)-root, dy=pos(p.c)-root;
+                      const auto x=normalized(dx,p.xAxis);
+                      const auto y=normalized(dy.crossProduct(dx),p.yAxis);
+                      const auto center=root+dx*p.offset.x+dy*p.offset.y+y*p.offset.z;
+                      const Quaternion rot=Quaternion(x,y,x.crossProduct(y)) *
+                          Quaternion(Degree(p.angles.z),Vector3::UNIT_Z) *
+                          Quaternion(Degree(p.angles.y),Vector3::UNIT_Y) *
+                          Quaternion(Degree(p.angles.x),Vector3::UNIT_X);
+                      props[i]->setPosition(center);
+                      props[i]->setOrientation(rot);
+                      // RigDef_Parser.cpp:3502-3503, ActorSpawner.cpp:1705-1714.
+                      if (p.mesh=="dashboard.mesh") {
+                          steering->setPosition(center+rot*Vector3(-.67f,-.61f,.24f));
+                          steering->setOrientation(rot*Quaternion(Degree(-59),Vector3::UNIT_X));
+                      }
+                  }
+              }
+
+              void updateSkeleton(bool first) {
+                  if (first) skeleton->begin("Beams",RenderOperation::OT_TRIANGLE_LIST,group());
+                  else skeleton->beginUpdate(0);
+                  // Crossed strips stay legible on a high-density screen. Orange
+                  // marks suspension, blue tyres, cyan frame, red high stress.
+                  for (const auto& beam : actor.ar_beams) {
+                      if (beam.bm_disabled) continue;
+                      const Vector3 a=beam.p1->AbsPosition, b=beam.p2->AbsPosition;
+                      const bool shock=beam.shock!=nullptr;
+                      const bool tyre=beam.p1->pos>=actor.TYRES || beam.p2->pos>=actor.TYRES;
+                      const Vector3 base=shock ? Vector3(1,.58f,.04f) :
+                          (tyre ? Vector3(.06f,.34f,.93f) : Vector3(.04f,.93f,.96f));
+                      const float heat=std::min(1.f,std::abs(beam.stress)/BEAM_DEFORM);
+                      const Vector3 rgb=base*(1.f-heat)+Vector3(1,.05f,.01f)*heat;
+                      const float radius=shock ? .026f : (tyre ? .009f : .0125f);
+                      const auto axis=normalized(b-a,Vector3::UNIT_X);
+                      const auto width=axis.perpendicular()*radius;
+                      auto emit=[&](const Vector3& p) {
+                          skeleton->position(p);
+                          skeleton->textureCoord(rgb.x,rgb.y,rgb.z);
+                      };
+                      for (const Vector3& v : {width,axis.crossProduct(width)}) {
+                          emit(a-v);emit(a+v);emit(b+v);
+                          emit(a-v);emit(b+v);emit(b-v);
+                      }
+                  }
+                  skeleton->end();
+              }
+
+              void init(SceneManager* scene, float gravity) {
+                  actor.reset(truck,1,gravity);
+                  skin=scene->createManualObject("DafSemi");
+                  skin->setDynamic(true);
+                  for (const auto& p : truck.props) props.push_back(addMesh(scene,p.mesh));
+                  steering=addMesh(scene,"dirwheel.mesh");
+                  updateSkin(true);
+                  auto mat=MaterialManager::getSingleton().create("Beams",group());
+                  RoR::Viewer::setup(mat,"GridFS");
+                  mat->load();
+                  skeleton=scene->createManualObject("DafBeams");
+                  skeleton->setDynamic(true);
+                  skeleton->estimateVertexCount(actor.ar_beams.size()*12);
+                  updateSkeleton(true);
+                  skeleton->setVisible(false);
+                  for (auto* object : {skin,skeleton}) {
+                      object->setCastShadows(false);
+                      object->setBoundingBox(AxisAlignedBox::BOX_INFINITE);
+                      scene->getRootSceneNode()->createChildSceneNode()->attachObject(object);
+                  }
+              }
+
+              void update(RoR::Viewer::TerrainView& terrain, bool gravel, float dt, int reset,
+                          bool paused, bool slow, bool show, float* meters) {
+                  if (reset) actor.reset(truck,reset,terrain.gravity);
+                  const int steps=actor.advance(reset ? 0.f : dt,gravel,paused,slow,meters);
+                  if (!steps && !reset && show==bare) return;
+                  if (show!=bare) {
+                      skin->setVisible(!show);
+                      steering->setVisible(!show);
+                      for (auto* p : props) p->setVisible(!show);
+                      skeleton->setVisible(show);
+                      bare=show;
+                  }
+                  if (bare) updateSkeleton(false);
+                  else updateSkin(false);
+                  const auto center=(pos(0)+pos(1)+pos(26)+pos(28))*.25f;
+                  const auto forward=pos(6)+pos(8)-pos(22)-pos(24);
+                  terrain.setShadow(center.x,center.z,std::atan2(forward.x,forward.z),
+                                    meters[2],(cab()*Vector3::UNIT_Y).y);
+              }
+          };
+
+          void buildScene(SceneManager* scene, const String& directory, RoR::Viewer::TerrainView& terrain, TruckView& view) {
+              auto& files = ResourceGroupManager::getSingleton();
+              files.addResourceLocation(directory,"FileSystem",group());
+              auto& truck = view.truck;
+              truck.load(files.openResource("b6b0UID-semi.truck",group()));
+              for (const char* file : {"b6b0UID-semi.material", "interior.material"}) {
+                  auto stream = files.openResource(file,group());
+                  MaterialManager::getSingleton().parseScript(stream,group());
+              }
+              makeShader("DafVS",RoR::Viewer::vertexShader,GPT_VERTEX_PROGRAM);
+              makeShader("DafFS",RoR::Viewer::fragmentShader,GPT_FRAGMENT_PROGRAM);
+              makeShader("SimpleVS",RoR::Viewer::simpleVS,GPT_VERTEX_PROGRAM);
+              makeShader("LandFS",RoR::Viewer::landFS,GPT_FRAGMENT_PROGRAM);
+              makeShader("SkyFS",RoR::Viewer::skyFS,GPT_FRAGMENT_PROGRAM);
+              makeShader("GridFS",RoR::Viewer::gridFS,GPT_FRAGMENT_PROGRAM);
+              RoR::Viewer::createTerrain(scene,truck,terrain,group());
+              for (const auto& s : truck.sections)
+                  prepareMaterial(s.first,s.first == truck.paint ? 1.f : 0.f);
+              for (const char* name : {"dashboard","renderdash","seat","dirwheel"})
+                  prepareMaterial(name,0.f);
+              prepareMaterial("mirror",2.f);
+
+              view.init(scene,terrain.gravity);
+          }
+
+          class Display {
+              // Destruction order matters. Root uninstalls the statically linked plugin.
+              GLES2Plugin m_plugin;
+              std::unique_ptr<Root> m_root;
+              ANativeWindow* m_native=nullptr;
+              RenderWindow* m_window=nullptr;
+              Camera* m_cam=nullptr;
+              TruckView m_daf;
+              bool m_inside = false;
+              RoR::Viewer::TerrainView m_terrain;
+              SceneNode* m_orbit=nullptr;
+          public:
+              ~Display() {
+                  m_root.reset();
+                  if (m_native) ANativeWindow_release(m_native);
+              }
+              void detach() {
+                  if(!m_native) return;
+                  if(m_window) m_window->_notifySurfaceDestroyed();
+                  ANativeWindow_release(m_native);
+                  m_native=nullptr;
+              }
+              String attach(JNIEnv* env,jobject surface,const String& directory) {
+                  detach();
+                  m_native=ANativeWindow_fromSurface(env,surface);
+                  if(!m_native) throw std::runtime_error("Missing native surface");
+                  if(m_window) {
+                      m_window->_notifySurfaceCreated(m_native,nullptr);
+                      m_window->windowMovedOrResized();
+                  } else {
+                      m_root.reset(new Root("","",""));
+                      m_root->installPlugin(&m_plugin);
+                      auto& renderers=m_root->getAvailableRenderers();
+                      if(renderers.empty()) throw std::runtime_error("GLES2 plugin unavailable");
+                      m_root->setRenderSystem(renderers.front());
+                      m_root->initialise(false);
+                      NameValuePairList args;
+                      args["externalWindowHandle"]=std::to_string(reinterpret_cast<uintptr_t>(m_native));
+                      args["preserveContext"]="true";
+                      args["minColourBufferSize"]="24";
+                      args["maxDepthBufferSize"]="24";
+                      args["maxStencilBufferSize"]="8";
+                      m_window=m_root->createRenderWindow("RoR Android",0,0,false,&args);
+                      auto* scene=m_root->createSceneManager();
+                      m_cam=scene->createCamera("Orbit");
+                      m_cam->setNearClipDistance(.12f);
+                      m_cam->setFarClipDistance(1400.f);
+                      m_cam->setFOVy(Degree(33));
+                      m_orbit=scene->getRootSceneNode()->createChildSceneNode();
+                      m_orbit->setFixedYawAxis(true);
+                      m_orbit->attachObject(m_cam);
+                      auto view=m_window->addViewport(m_cam);
+                      view->setBackgroundColour(ColourValue(.83f,.854f,.852f));
+                      buildScene(scene,directory,m_terrain,m_daf);
+                  }
+                  const GLubyte* gpu=glGetString(GL_RENDERER);
+                  return gpu ? String(reinterpret_cast<const char*>(gpu)) : String("OpenGL ES");
+              }
+              jint draw(float yaw,float pitch,float distance,bool inside,bool gravel,bool grid,float panX,float panZ,
+                        float dt,int reset,bool paused,bool slow,bool skeleton,float* meters) {
+                  if(!m_native || !m_window) return 0;
+                  m_window->windowMovedOrResized();
+                  if(!m_window->getWidth() || !m_window->getHeight()) return 0;
+                  const float aspect=float(m_window->getWidth())/float(m_window->getHeight());
+                  m_cam->setAspectRatio(aspect);
+                  const float d=distance*std::max(1.f,1.44f/aspect);
+                  if (inside != m_inside) {
+                      m_cam->setFOVy(Degree(inside ? 72 : 33));
+                      m_cam->setNearClipDistance(inside ? .02f : .12f);
+                      m_inside = inside;
+                  }
+                  m_terrain.select(gravel,grid);
+                  m_daf.update(m_terrain,gravel,dt,reset,paused,slow,skeleton,meters);
+                  const Vector3 target(panX,1.42f,panZ);
+                  const Vector3 dir(std::sin(yaw)*std::cos(pitch),std::sin(pitch),
+                                    std::cos(yaw)*std::cos(pitch));
+                  if (inside) {
+                      m_orbit->setPosition(m_daf.pos(m_daf.actor.CAMERA));
+                      m_orbit->setOrientation(m_daf.cab()*Quaternion(Radian(yaw),Vector3::UNIT_Y)*
+                                              Quaternion(Radian(-pitch),Vector3::UNIT_X));
+                  } else {
+                      m_orbit->setPosition(target+dir*d);
+                      m_orbit->lookAt(target,Node::TS_PARENT);
+                  }
+                  if(!m_root->renderOneFrame()) throw std::runtime_error("OGRE stopped rendering");
+                  return static_cast<jint>(m_window->getStatistics().triangleCount);
+              }
+          };
+
+          void fail(JNIEnv* env,const char* msg) {
+              __android_log_print(ANDROID_LOG_ERROR,"RoRStage6","%s",msg);
+              if(!env->ExceptionCheck()) env->ThrowNew(env->FindClass("java/lang/IllegalStateException"),msg);
+          }
+          template <typename T,typename F> T protect(JNIEnv* env,F call) {
+              try {return call();}
+              catch(const Ogre::Exception& e){fail(env,e.getFullDescription().c_str());}
+              catch(const std::exception& e){fail(env,e.what());}
+              catch(...){fail(env,"Unknown OGRE error");}
+              return T();
+          }
+          Display* app(jlong ptr) {
+              if(!ptr) throw std::runtime_error("No OGRE session");
+              return reinterpret_cast<Display*>(ptr);
+          }
+          }
+          extern "C" JNIEXPORT jlong JNICALL Java_dev_ror_stage6_Main_create(JNIEnv* env,jclass) {
+              return protect<jlong>(env,[]{return reinterpret_cast<jlong>(new Display());});
+          }
+          extern "C" JNIEXPORT jstring JNICALL Java_dev_ror_stage6_Main_attach(JNIEnv* env,jclass,jlong ptr,jobject surface,jstring path) {
+              const char* chars = env->GetStringUTFChars(path,nullptr);
+              if (!chars) return nullptr;
+              auto result = protect<jstring>(env,[&]{
+                  return env->NewStringUTF(app(ptr)->attach(env,surface,chars).c_str());
+              });
+              env->ReleaseStringUTFChars(path,chars);
+              return result;
+          }
+          extern "C" JNIEXPORT jint JNICALL Java_dev_ror_stage6_Main_frame(JNIEnv* env,jclass,jlong ptr,jfloat y,jfloat p,jfloat d,jboolean inside,
+                  jboolean gravel,jboolean grid,jfloat panX,jfloat panZ,jfloat dt,jint reset,
+                  jboolean paused,jboolean slow,jboolean skeleton,jfloatArray meters) {
+              return protect<jint>(env,[&]{
+                  jfloat sample[5]={};
+                  const jint tris=app(ptr)->draw(y,p,d,inside == JNI_TRUE,gravel == JNI_TRUE,grid == JNI_TRUE,
+                      panX,panZ,dt,reset,paused == JNI_TRUE,slow == JNI_TRUE,skeleton == JNI_TRUE,sample);
+                  env->SetFloatArrayRegion(meters,0,5,sample);
+                  return tris;
+              });
+          }
+          extern "C" JNIEXPORT void JNICALL Java_dev_ror_stage6_Main_detach(JNIEnv* env,jclass,jlong ptr) {
+              protect<int>(env,[&]{app(ptr)->detach();return 0;});
+          }
+          extern "C" JNIEXPORT void JNICALL Java_dev_ror_stage6_Main_destroy(JNIEnv* env,jclass,jlong ptr) {
+              protect<int>(env,[&]{delete app(ptr);return 0;});
+          }
+          ROR_STAGE6_FILE_10
+
+      - name: Verify and extract beam, integrator and ground contact code from the fork
+        run: |
+          set -eu
+          # Compile only the branches used by b6b0UID-semi.truck. Keep upstream
+          # sources intact and fail if a revision changes any indexed line.
+          python3 - <<'PY'
+          from pathlib import Path
+          import configparser, hashlib
+          root=Path("ror/source/main/physics")
+          def read(name, expected):
+              text=(root/name).read_text(encoding="utf-8")
+              if hashlib.sha256(text.encode()).hexdigest()!=expected:
+                  raise SystemExit("Recheck physics source ranges before building: "+name)
+              return text.splitlines(keepends=True)
+          def write(name, source, *ranges):
+              part="".join("".join(source[lo-1:hi]) for lo,hi in ranges)
+              (Path("app")/(name+".inc")).write_text(part,encoding="utf-8")
+          euler=read("ActorForcesEuler.cpp","b4c27e43e525b99fd366ec3117ffd8678072b4a3f8560ba79ac3894be93e7664")
+          math=read("ApproxMath.h","13de6e8955cd55fa57ce5bf2a4c23f1392897c05205d1550b3a76c565ef70765")
+          ground=read("collision/Collisions.cpp","321aeb5b83f14462ab2a2da46f4d910928c0f6d7a9960ee127f2a03e0448f5b5")
+          write("Math", math, (1,22),(66,78),(89,97),(120,132))
+          # SHOCK1, stress, permanent deformation and breakage. No other beam types,
+          # audio, diagnostics, detacher groups or buoyancy on this dry single truck.
+          write("Beams",euler,(1,19),(1211,1260),(1318,1345),(1354,1369),
+                (1378,1383),(1389,1397),(1440,1445),(1458,1468))
+          write("Euler",euler,(1,19),(1634,1646))
+          # Vec3 has no in-place normalise() method. Do that operation here.
+          ground[1314]="            float slipv = slip.length(); if (slipv > 0) slip /= slipv;\n"
+          write("DryContact",ground,(1,20),(1260,1261),(1300,1333),(1337,1338))
+          cfg=configparser.ConfigParser(interpolation=None,strict=False)
+          cfg.read("ror/resources/skeleton/config/ground_models.cfg", encoding="utf-8")
+          # Field order matches SurfaceGrip in Physics.hpp. GroundModels lines 49-63.
+          data=[]
+          for name in ("asphalt","gravel"):
+              values = [cfg.getfloat(name,key) for key in ("adhesion velocity",
+                  "static friction coefficient","sliding friction coefficient",
+                  "hydrodynamic friction","stribeck velocity")]
+              data.append("    {"+", ".join(str(x)+"f" for x in values)+"},\n")
+          Path("app/Grip.inc").write_text("".join(data))
+          PY
+
+      - name: Link physics, readers and GLES renderer and check JNI
+        run: |
+          set -eu
+          # All desktop interfaces required by GenericFileFormat.h:36-39 are provided
+          # by the isolated Application.h. No edits to the fork's parser or headers.
+          for header in Console RefCountingObject RefCountingObjectPtr AppContext ForwardDeclarations Utils; do
+              echo '#include "Application.h"' > "app/$header.h"
+          done
+          mkdir -p pkg/lib/arm64-v8a
+          lib=pkg/lib/arm64-v8a/librorstage6.so
+          "$LLVM_BIN/aarch64-linux-android26-clang" -fPIC -O2 -c \
+              "$NDK/sources/android/cpufeatures/cpu-features.c" -o build/cpu-features.o
+          libs=(build/lib/lib{OgreMain,OgreGLSupport,RenderSystem_GLES2}Static.a)
+          "$LLVM_BIN/aarch64-linux-android26-clang++" -std=c++14 -O2 -fno-strict-aliasing -DNDEBUG -fPIC \
+              -Ibuild/include -Iogre/OgreMain/include -Iogre/RenderSystems/GLES2/include \
+              -Iapp -Iror/source/main/utils -Iror/source/main/physics -include app/Application.h \
+              -Iror/source/main/resources/terrn2_fileformat -Iror/source/main/resources/otc_fileformat \
+              -shared -static-libstdc++ -Wl,--no-undefined \
+              -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384 \
+              -Wl,-soname,librorstage6.so app/Stage.cpp ror/source/main/utils/GenericFileFormat.cpp \
+              ror/source/main/utils/ConfigFile.cpp ror/source/main/resources/terrn2_fileformat/Terrn2FileFormat.cpp \
+              ror/source/main/resources/otc_fileformat/OTCFileFormat.cpp build/cpu-features.o \
+              -Wl,--start-group "${libs[@]}" -Wl,--end-group \
+              -landroid -llog -lEGL -lGLESv2 -ldl -lz -latomic -lm -o "$lib"
+          "$LLVM_BIN/llvm-strip" --strip-unneeded "$lib"
+          "$LLVM_BIN/llvm-readelf" -h -d "$lib" > build/elf.txt
+          grep -E 'Machine: +AArch64' build/elf.txt
+          grep NEEDED build/elf.txt
+          if grep -q 'libc++_shared.so' build/elf.txt; then exit 1; fi
+          "$LLVM_BIN/llvm-nm" -D --defined-only "$lib" > build/exports.txt
+          for entry in create attach frame detach destroy; do
+              grep "Java_dev_ror_stage6_Main_$entry$" build/exports.txt
+          done
+
+      - name: Compile, package, sign and verify the test APK
+        run: |
+          set -eu
+          mkdir -p java-classes res/drawable pkg/assets/notices output
+          cp app/icon.xml res/drawable/icon.xml
+          cp ror/COPYING pkg/assets/notices/RoR-GPLv3.txt
+          cp ogre/LICENSE pkg/assets/notices/OGRE.txt
+          cp "$NDK/sources/android/cpufeatures/cpu-features.c" pkg/assets/notices/
+          cp "$NDK/NOTICE" pkg/assets/notices/NDK.txt
+          cp "$NDK/NOTICE.toolchain" pkg/assets/notices/NDK-toolchain.txt
+          echo "RoR Android DAF suspension test. Unofficial. Source and build instructions:" > pkg/assets/SOURCE.txt
+          echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/.github/workflows/ror-physics.yml" >> pkg/assets/SOURCE.txt
+          echo "OGRE 1.11.6.1, commit $(git -C ogre rev-parse HEAD), with Android EGL fallback, DDS enabled. Archive unpacked by Android." >> pkg/assets/SOURCE.txt
+          cat >> pkg/assets/SOURCE.txt <<'END'
+          Daf Semi truck. Chassis by Pricorde. Texture by G.Rutka and Pricorde.
+          Content from this fork's submodule 34fefdd126784bf87b068fc283f812525d159dd7, dafsemi/ and simple2-terrain/.
+          Simple Test Terrain by tdev. Textures by Miura. Update by CuriousMike.
+          https://github.com/RigsOfRods/content/tree/34fefdd126784bf87b068fc283f812525d159dd7/simple2-terrain
+          https://github.com/RigsOfRods/content/tree/34fefdd126784bf87b068fc283f812525d159dd7/dafsemi
+          Stock resources from the fork's resources/meshes, resources/textures and resources/materials.
+          See assets/notices for licenses. This build integrates the DAF subset of ActorForcesEuler and dry contact on Simple2.
+          No drivetrain, other actors, trailer logic or desktop application are included.
+          END
+          javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$SDK_JAR" -d java-classes app/Main.java
+          "$BT/d8" --min-api 26 --lib "$SDK_JAR" --output pkg java-classes/dev/ror/stage6/*.class
+          "$BT/aapt2" compile --dir res -o resources.zip
+          "$BT/aapt2" link -I "$SDK_JAR" --manifest app/AndroidManifest.xml -o raw.apk resources.zip
+          (cd pkg && zip -q -0 ../raw.apk classes.dex lib/arm64-v8a/librorstage6.so && zip -q -r ../raw.apk assets)
+          "$BT/zipalign" -f -P 16 4 raw.apk aligned.apk
+          # The temporary signing key never leaves this runner.
+          key="$RUNNER_TEMP/stage6.p12"
+          trap 'rm -f "$key"' EXIT
+          keytool -genkeypair -keystore "$key" -storetype PKCS12 -storepass android \
+              -keypass android -alias debug -keyalg RSA -keysize 2048 -validity 365 \
+              -dname "CN=OGRE Stage 6 Test" -noprompt
+          apk=output/RoR-Stage6-arm64.apk
+          "$BT/apksigner" sign --ks "$key" --ks-key-alias debug --ks-pass pass:android \
+              --key-pass pass:android --v4-signing-enabled false --out "$apk" aligned.apk
+          "$BT/apksigner" verify --verbose "$apk"
+          "$BT/zipalign" -c -P 16 4 "$apk"
+          "$BT/aapt2" dump badging "$apk" > build/badging.txt
+          unzip -p "$apk" assets/simple2.zip | cmp - pkg/assets/simple2.zip
+          grep "package: name='dev.ror.stage6'" build/badging.txt
+          grep "launchable-activity: name='dev.ror.stage6.Main'" build/badging.txt
+          if grep -q '^uses-permission:' build/badging.txt; then exit 1; fi
+          (cd output && sha256sum RoR-Stage6-arm64.apk > SHA256.txt)
+          echo 'APK signed and verified. Device launch still requires testing.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save signed test APK and SHA256
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: RoR-Stage6-APK
+          path: output/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 6
